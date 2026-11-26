@@ -40,6 +40,10 @@ public static class DateTimeTextParser
         if (Regex.IsMatch(s, @"^\d{1,2}-\d{1,2}( \d{1,2}:\d{2})?$"))
             s = $"{DateTime.Today.Year}-{s}";
 
+        // 浏览器/手机常见的美式月/日/年（如 11/26/2026，Normalize 后是 11-26-2026）：
+        // 统一改成 2026-11-26 再解析，避免补卡日期被判定为"格式不正确"。
+        s = ReorderMonthDayYear(s);
+
         return DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.None, out value);
     }
 
@@ -54,9 +58,18 @@ public static class DateTimeTextParser
         // 没写年份：11-16，按今年算
         if (Regex.IsMatch(s, @"^\d{1,2}-\d{1,2}$"))
             s = $"{DateTime.Today.Year}-{s}";
+        s = ReorderMonthDayYear(s);
         if (!DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt)) return false;
         value = DateOnly.FromDateTime(dt);
         return true;
+    }
+
+    /// <summary>把 11-26-2026（含后面的时间）改成 2026-11-26；已经是 2026-11-26 的不动。</summary>
+    private static string ReorderMonthDayYear(string s)
+    {
+        var m = Regex.Match(s, @"^(\d{1,2})-(\d{1,2})-(\d{4})(.*)$");
+        if (!m.Success) return s;
+        return $"{m.Groups[3].Value}-{m.Groups[1].Value.PadLeft(2, '0')}-{m.Groups[2].Value.PadLeft(2, '0')}{m.Groups[4].Value}";
     }
 
     /// <summary>解析时间（HH:mm），兼容 2030 / 930 这种纯数字输入。</summary>

@@ -52,6 +52,9 @@ public class DateTimeTextParserTests
     [InlineData("2026-11-16", 2026, 11, 16)]
     [InlineData("20261116", 2026, 11, 16)]
     [InlineData("2026/11/16", 2026, 11, 16)]
+    [InlineData("11/26/2026", 2026, 11, 26)]   // 浏览器/手机常见的月/日/年写法
+    [InlineData("10/26/2026", 2026, 10, 26)]
+    [InlineData("10-26-2026", 2026, 10, 26)]
     public void 完整日期各种写法都能解析(string text, int y, int mo, int d)
     {
         Assert.True(DateTimeTextParser.TryParseDate(text, out var value), text);

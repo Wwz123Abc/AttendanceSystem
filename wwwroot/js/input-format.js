@@ -24,6 +24,13 @@
         }
 
         if (kind === 'date') {
+            // 手机/浏览器可能把日期显示成 11/26/2026，先按“月/日/年”转成 2026-11-26；
+            // 否则直接去数字会把 10262026 误切成 1026-20-26。
+            var us = (el.value || '').trim().match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4})$/);
+            if (us) {
+                el.value = us[3] + '-' + us[1].padStart(2, '0') + '-' + us[2].padStart(2, '0');
+                return;
+            }
             if (d.length >= 8) el.value = d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6, 8);
             return;
         }
