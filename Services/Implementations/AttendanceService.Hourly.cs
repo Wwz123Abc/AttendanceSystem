@@ -41,9 +41,9 @@ public partial class AttendanceService
     /// <summary>旧口径（2026-11-02 及以前）的夜班次日上限。</summary>
     public const int OldHourlyNightLatestHour = 10;
 
-    /// <summary>新计时工口径的生效日（按考勤日，2026-11-03）。早到不计工时、夜班次日 18:00 上限、夜班饭点按重叠扣、
+    /// <summary>新计时工口径的生效日（按考勤日，2026-10-26：按业务要求把 10-26～11-02 也改按新口径）。早到不计工时、夜班次日 18:00 上限、夜班饭点按重叠扣、
     /// 夜班漏打截到窗口结束、取整前加 5 分钟宽限，都只对这个日期及以后生效（见 docs/口径/计时工口径_2026-11-03.md）。</summary>
-    public static readonly DateOnly NewHourlyRulesFrom = new(2026, 11, 3);
+    public static readonly DateOnly NewHourlyRulesFrom = new(2026, 10, 26);
 
     /// <summary>这个考勤日适不适用新计时工口径。</summary>
     public static bool IsNewHourlyRule(DateOnly workDate) => workDate >= NewHourlyRulesFrom;

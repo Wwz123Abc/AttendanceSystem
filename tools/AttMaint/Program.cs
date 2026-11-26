@@ -60,6 +60,30 @@ if (args.Contains("--recalc-hours"))
           + $"正班={rec.ActualWorkHours:0.##}h 迟到={rec.LateMinutes}分 早退={rec.EarlyLeaveMinutes}分");
     return;
 }
+// ── 轻量动作：预览/批量重算某段日期的计时工工时（口径切换后一次性修数据用）──
+if (args.Contains("--audit-hours") || args.Contains("--recalc-range"))
+{
+    var from = DateOnly.Parse(Arg("--from") ?? throw new ArgumentException("缺少 --from（例：2026-10-26）"));
+    var to   = DateOnly.Parse(Arg("--to")   ?? throw new ArgumentException("缺少 --to（例：2026-11-02）"));
+    var hourlyGroupIds = await db.AttendanceGroups.Where(g => g.HourlyWorkStartDate != null).Select(g => g.Id).ToListAsync();
+    var hourlyUserIds = await db.Users.Where(u => u.AttendanceGroupId != null && hourlyGroupIds.Contains(u.AttendanceGroupId.Value))
+        .Select(u => u.Id).ToListAsync();
+
+    if (args.Contains("--audit-hours"))
+    {
+        var issues = await attendance.AuditAsync(from, to);
+        var hours = issues.Where(i => i.Type == AttendanceService.AuditHours
+            && hourlyUserIds.Contains(i.UserId)).ToList();
+        Console.WriteLine($"预览 {from:yyyy-MM-dd}～{to:yyyy-MM-dd}：计时工 {hourlyUserIds.Count} 人，工时不一致 {hours.Count} 条");
+        foreach (var i in hours.Take(100))
+            Console.WriteLine($"{i.EmployeeNo} {i.RealName} {i.WorkDate:yyyy-MM-dd}：{i.Stored:0.##}→{i.Expected:0.##}");
+        return;
+    }
+
+    var changed = await attendance.RecalcHoursAfterScheduleAsync(hourlyUserIds, from, to);
+    Console.WriteLine($"已重算 {from:yyyy-MM-dd}～{to:yyyy-MM-dd}：计时工 {hourlyUserIds.Count} 人，改动 {changed} 条");
+    return;
+}
 // ── 轻量动作：管理员手动调整某人某天的上下班卡（等价于"补卡/手动调整打卡"页面，会重算工时/状态）──
 if (args.Contains("--adjust-punch"))
 {

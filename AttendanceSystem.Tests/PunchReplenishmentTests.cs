@@ -257,20 +257,21 @@ public class PunchReplenishmentTests : SqliteTestBase
         Assert.Equal("补午间卡 2026-09-08 12:30", dto.ContentText);
     }
 
-    // ── 计时工夜班补卡（2026-11-03 用户要求：放宽到"次日 18:00 前"，与夜班工时上限口径对齐）────────
+    // ── 计时工夜班补卡（2026-11-03 新口径：次日 18:00 前；2026-11-26 按业务要求把生效日提前到 10-26）────────
 
     /// <summary>造一个"计时工夜班"的补卡现场：班次 20:00–次日 08:00，上班日 19:40 已打上班卡。</summary>
     private static ReplenishmentContext NightHourlyCtx(DateOnly date, DateTime? clockIn = null)
         => new(NightShift(), clockIn ?? date.ToDateTime(new TimeOnly(19, 40)), null, null, null, [], Hourly: true);
 
     [Theory]
-    [InlineData(2026, 11, 2, 8, 0, true)]    // 旧口径（11-03 之前的考勤日）：次日 08:00 可以
-    [InlineData(2026, 11, 2, 9, 59, true)]   // 旧口径：次日 09:59 仍可以
-    [InlineData(2026, 11, 2, 10, 0, false)]  // 旧口径：次日 10:00 是边界，不含
-    [InlineData(2026, 11, 2, 12, 0, false)]  // 旧口径：次日中午不行
-    [InlineData(2026, 11, 3, 8, 0, true)]    // 新口径：次日 08:00 可以
-    [InlineData(2026, 11, 3, 17, 0, true)]   // 新口径：次日 17:00 可以
-    [InlineData(2026, 11, 3, 18, 0, false)]  // 新口径：次日 18:00 是边界，不含
+    [InlineData(2026, 10, 26, 8, 0, true)]    // 新口径生效日：次日 08:00 可以
+    [InlineData(2026, 10, 26, 17, 0, true)]   // 新口径：次日 17:00 可以
+    [InlineData(2026, 10, 26, 18, 0, false)]  // 新口径：次日 18:00 是边界，不含
+    [InlineData(2026, 11, 2, 17, 0, true)]    // 11-02 也按新口径
+    [InlineData(2026, 11, 2, 18, 0, false)]
+    [InlineData(2026, 11, 3, 8, 0, true)]
+    [InlineData(2026, 11, 3, 17, 0, true)]
+    [InlineData(2026, 11, 3, 18, 0, false)]
     public void 夜班计时工补下班卡_次日上限按考勤日切换(int y, int m, int d, int hour, int minute, bool ok)
     {
         var date = new DateOnly(y, m, d);
