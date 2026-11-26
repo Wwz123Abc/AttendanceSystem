@@ -229,31 +229,33 @@
 
     function apply() {
         if (!currentInput) return close();
+        var target = currentInput;
         var time = hourSel.value + ':' + minuteSel.value;
-        var kind = currentInput.getAttribute('data-dt');
-        var paired = pairedDateInput(currentInput);
-        var showDate = showDateFor(currentInput);
+        var kind = target.getAttribute('data-dt');
+        var paired = pairedDateInput(target);
+        var isDateOnly = kind === 'date';
+        var showDate = isDateOnly || showDateFor(target);
         var dateText = showDate
             ? yearSel.value + '-' + monthSel.value + '-' + daySel.value
-            : (dateIn(currentInput.value) || fallbackDate(currentInput) || serverToday());
+            : (dateIn(target.value) || fallbackDate(target) || serverToday());
 
         if (kind === 'date') {
-            currentInput.value = dateText;
+            target.value = dateText;
         } else if (kind === 'time' && !paired) {
-            currentInput.value = time;
+            target.value = time;
         } else if (kind === 'time' && paired) {
             paired.value = dateText;
             paired.dispatchEvent(new Event('input', { bubbles: true }));
             paired.dispatchEvent(new Event('change', { bubbles: true }));
-            currentInput.value = time;
+            target.value = time;
         } else {
-            currentInput.value = dateText + ' ' + time;
+            target.value = dateText + ' ' + time;
         }
 
-        currentInput.dispatchEvent(new Event('input', { bubbles: true }));
-        currentInput.dispatchEvent(new Event('change', { bubbles: true }));
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+        target.dispatchEvent(new Event('change', { bubbles: true }));
         close();
-        currentInput.focus();
+        target.focus();
     }
 
     function init() {
