@@ -10,7 +10,7 @@
 
     var currentInput = null;
     var panel = null, backdrop = null;
-    var yearSel = null, monthSel = null, daySel = null, hourSel = null, minuteSel = null, dateRow = null;
+    var yearSel = null, monthSel = null, daySel = null, hourSel = null, minuteSel = null, dateRow = null, timeRow = null;
 
     function pad(n) { return n < 10 ? '0' + n : String(n); }
 
@@ -113,7 +113,7 @@
             '    <select class="tp-month" aria-label="月"></select><span>月</span>' +
             '    <select class="tp-day" aria-label="日"></select><span>日</span>' +
             '  </div>' +
-            '  <div class="tp-row">' +
+            '  <div class="tp-row tp-time-row">' +
             '    <select class="tp-hour" aria-label="小时"></select><span class="tp-split">:</span><select class="tp-minute" aria-label="分钟"></select>' +
             '  </div>' +
             '  <div class="tp-actions">' +
@@ -132,6 +132,7 @@
         hourSel = panel.querySelector('.tp-hour');
         minuteSel = panel.querySelector('.tp-minute');
         dateRow = panel.querySelector('.tp-date-row');
+        timeRow = panel.querySelector('.tp-time-row');
 
         var y = serverYear();
         for (var yy = y - 1; yy <= y + 2; yy++) {
@@ -198,9 +199,14 @@
     function open(input) {
         buildPanel();
         currentInput = input;
+        var kind = input.getAttribute('data-dt');
+        var isDateOnly = kind === 'date';
         var t = currentTime(input.value);
-        var showDate = showDateFor(input);
+        var showDate = isDateOnly || showDateFor(input);
         dateRow.style.display = showDate ? 'flex' : 'none';
+        timeRow.style.display = isDateOnly ? 'none' : 'flex';
+        panel.querySelector('.tp-head span').textContent = isDateOnly ? '选择日期' : '选择日期时间';
+        panel.querySelector('.tp-now').style.display = isDateOnly ? 'none' : '';
         if (showDate) {
             var paired = pairedDateInput(input);
             var d = dateIn(input.value) || dateIn(paired ? paired.value : '') || fallbackDate(input) || serverToday();
@@ -227,21 +233,21 @@
         var kind = currentInput.getAttribute('data-dt');
         var paired = pairedDateInput(currentInput);
         var showDate = showDateFor(currentInput);
+        var dateText = showDate
+            ? yearSel.value + '-' + monthSel.value + '-' + daySel.value
+            : (dateIn(currentInput.value) || fallbackDate(currentInput) || serverToday());
 
-        if (kind === 'time' && !paired) {
+        if (kind === 'date') {
+            currentInput.value = dateText;
+        } else if (kind === 'time' && !paired) {
+            currentInput.value = time;
+        } else if (kind === 'time' && paired) {
+            paired.value = dateText;
+            paired.dispatchEvent(new Event('input', { bubbles: true }));
+            paired.dispatchEvent(new Event('change', { bubbles: true }));
             currentInput.value = time;
         } else {
-            var d = showDate
-                ? yearSel.value + '-' + monthSel.value + '-' + daySel.value
-                : (dateIn(currentInput.value) || fallbackDate(currentInput) || serverToday());
-            if (kind === 'time' && paired) {
-                paired.value = d;
-                paired.dispatchEvent(new Event('input', { bubbles: true }));
-                paired.dispatchEvent(new Event('change', { bubbles: true }));
-                currentInput.value = time;
-            } else {
-                currentInput.value = d + ' ' + time;
-            }
+            currentInput.value = dateText + ' ' + time;
         }
 
         currentInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -251,7 +257,7 @@
     }
 
     function init() {
-        var inputs = document.querySelectorAll('input[data-dt="time"], input[data-dt="datetime"]');
+        var inputs = document.querySelectorAll('input[data-dt="date"], input[data-dt="time"], input[data-dt="datetime"]');
         for (let i = 0; i < inputs.length; i++) {
             const input = inputs[i];
             if (input.getAttribute('data-tp-ready') === '1') continue;
@@ -263,7 +269,7 @@
             var btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'tp-btn';
-            btn.textContent = '选时间';
+            btn.textContent = input.getAttribute('data-dt') === 'date' ? '选日期' : '选时间';
             btn.addEventListener('click', function (ev) {
                 ev.preventDefault();
                 open(input);

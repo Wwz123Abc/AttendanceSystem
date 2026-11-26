@@ -1,4 +1,4 @@
-﻿async function searchUsers(keyword) {
+async function searchUsers(keyword) {
     if (!keyword) { renderUserResults([]); return; }
     try {
         const resp = await fetch(`?handler=SearchUsers&keyword=${encodeURIComponent(keyword)}`);
@@ -40,7 +40,7 @@ document.addEventListener('click', function (e) {
 
 async function loadCurrentRecord() {
     const userId = document.getElementById('fUserId').value;
-    const workDate = document.getElementById('fWorkDate').value;
+    const workDate = document.getElementById('fPunchDate').value;
     const box = document.getElementById('currentRecordBox');
     if (!userId) { alert('请先从下拉列表中选择一位员工'); return; }
     if (!workDate) { alert('请先选择考勤日期'); return; }

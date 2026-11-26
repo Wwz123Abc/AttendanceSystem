@@ -36,9 +36,9 @@
                     </div>
                     <div class="mb-3">
                         <label class="form-label">考勤日期 <span class="text-danger">*</span></label>
-                        <input type="text" name="WorkDate" id="fWorkDate" value="@(ModelState["WorkDate"]?.AttemptedValue ?? Model.WorkDate.ToString("yyyy-MM-dd"))"
-                               data-dt="date" inputmode="numeric" maxlength="10" placeholder="2026-11-23" autocomplete="off" class="form-control" required />
-                        <div class="form-text">对应"考勤记录"所属的那一天（夜班取上班当天的日期，不是下班那天）。</div>
+                        <input type="text" name="WorkDate" id="fPunchDate" value="@(ModelState["WorkDate"]?.AttemptedValue ?? Model.WorkDate.ToString("yyyy-MM-dd"))"
+                               data-dt="date" inputmode="numeric" maxlength="10" placeholder="2026-11-23" autocomplete="off" class="form-control" readonly required />
+                        <div class="form-text">点右侧「选日期」选择考勤日，不用手动输入。对应"考勤记录"所属的那一天（夜班取上班当天的日期，不是下班那天）。</div>
                     </div>
                     <button type="button" class="btn btn-outline-secondary btn-sm mb-3" onclick="loadCurrentRecord()">
                         <i class="bi bi-search me-1"></i>查询当前打卡记录
@@ -57,13 +57,13 @@
                     <div class="mb-3">
                         <label class="form-label">补的打卡时间 <span class="text-danger">*</span></label>
                         <div class="d-flex align-items-center gap-3">
-                            <input asp-for="PunchTimeText" type="text" data-dt="time" inputmode="numeric" maxlength="5" placeholder="如 20:05（直接输 2005 也可以）" autocomplete="off" class="form-control" id="fPunchTime" style="max-width:160px" required />
+                            <input asp-for="PunchTimeText" type="text" data-dt="time" inputmode="numeric" maxlength="5" placeholder="如 20:05" autocomplete="off" class="form-control" id="fPunchTime" style="max-width:160px" readonly required />
                             <div class="form-check mb-0">
                                 <input asp-for="NextDay" type="checkbox" class="form-check-input" id="fNextDay" />
                                 <label class="form-check-label" for="fNextDay">第二天</label>
                             </div>
                         </div>
-                        <div class="form-text">只填钟点，日期就是上面的"考勤日期"。夜班的下班卡、过了零点的午间卡，请勾"第二天"。</div>
+                        <div class="form-text">点右侧「选时间」选择钟点，不用手动输入。夜班的下班卡、过了零点的午间卡，请勾"第二天"。</div>
                     </div>
                     <div class="mb-3 form-check" id="fOverwriteBox">
                         <input asp-for="AllowOverwrite" type="checkbox" class="form-check-input" id="fOverwrite" />
@@ -148,4 +148,5 @@
 
 @section Scripts {
 <script src="~/js/pages/punch-adjust.js" asp-append-version="true"></script>
+<script src="~/js/pages/apply-time-picker.js" asp-append-version="true"></script>
 }
