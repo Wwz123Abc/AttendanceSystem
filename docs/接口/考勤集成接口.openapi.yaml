@@ -1,0 +1,151 @@
+openapi: 3.0.3
+info:
+  title: 考勤系统外部集成接口
+  version: 1.0.0
+  description: |
+    只读接口，供外部系统拉取考勤明细和打卡流水。
+    所有时间均为 Asia/Shanghai（+08:00）。workDate 是考勤日，不是打卡日历日。
+    目标系统每 10 秒用 updatedSince 拉增量；记录变化后再按天取完整明细。
+servers:
+  - url: https://adt.colibri.com.cn:15080/api/integration/v1
+    description: 公网地址（必须带 :15080）
+security:
+  - IntegrationKey: []
+components:
+  securitySchemes:
+    IntegrationKey:
+      type: apiKey
+      in: header
+      name: X-Integration-Key
+      description: 考勤系统管理员提供的集成密钥
+  schemas:
+    Record:
+      type: object
+      properties:
+        id: { type: integer }
+        employeeNo: { type: string, example: "0032942" }
+        employeeName: { type: string, example: "张守军" }
+        departmentId: { type: integer, nullable: true }
+        departmentName: { type: string, nullable: true }
+        attendanceGroupName: { type: string, nullable: true }
+        workDate: { type: string, format: date, example: "2026-11-09" }
+        clockInTime: { type: string, format: date-time, nullable: true }
+        clockOutTime: { type: string, format: date-time, nullable: true }
+        actualWorkHours: { type: number, format: decimal }
+        overtimeHours: { type: number, format: decimal }
+        leaveHours: { type: number, format: decimal }
+        statusCode: { type: integer, example: 1 }
+        statusText: { type: string, example: "正常" }
+        lateMinutes: { type: integer }
+        earlyLeaveMinutes: { type: integer }
+        approvalNote: { type: string, nullable: true }
+        updatedAt: { type: string, format: date-time }
+    Punch:
+      type: object
+      properties:
+        id: { type: integer }
+        punchTime: { type: string, format: date-time }
+        punchTypeCode: { type: integer, description: "1上班 2下班 3午间" }
+        punchTypeText: { type: string }
+        isValid: { type: boolean }
+        deviceInfo: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+    RecordPage:
+      type: object
+      properties:
+        serverTime: { type: string, format: date-time }
+        timeZone: { type: string, example: "Asia/Shanghai" }
+        page: { type: integer }
+        pageSize: { type: integer }
+        total: { type: integer }
+        hasMore: { type: boolean }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Record' }
+    DayDetail:
+      type: object
+      properties:
+        serverTime: { type: string, format: date-time }
+        timeZone: { type: string }
+        employeeNo: { type: string }
+        employeeName: { type: string }
+        departmentId: { type: integer, nullable: true }
+        departmentName: { type: string, nullable: true }
+        attendanceGroupName: { type: string, nullable: true }
+        workDate: { type: string, format: date }
+        record: { $ref: '#/components/schemas/Record' }
+        punches:
+          type: array
+          items: { $ref: '#/components/schemas/Punch' }
+    Error:
+      type: object
+      properties:
+        code: { type: string }
+        message: { type: string }
+paths:
+  /health:
+    get:
+      summary: 健康检查
+      security: []
+      responses:
+        '200':
+          description: OK
+  /attendance/records:
+    get:
+      summary: 增量或按日期范围拉取考勤记录
+      parameters:
+        - name: updatedSince
+          in: query
+          schema: { type: string, format: date-time }
+          description: 实时增量必填；只返回此时间之后有变化的记录
+        - name: startDate
+          in: query
+          schema: { type: string, format: date }
+          description: 首次全量开始日期（与 endDate 同时传）
+        - name: endDate
+          in: query
+          schema: { type: string, format: date }
+          description: 首次全量结束日期
+        - name: employeeNo
+          in: query
+          schema: { type: string }
+        - name: departmentId
+          in: query
+          schema: { type: integer }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, default: 200, maximum: 500 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecordPage' }
+        '400': { description: 参数不完整或日期范围不合法, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '401': { description: API Key 缺失或错误, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '429': { description: 请求过于频繁 }
+        '503': { description: 集成接口未配置 }
+  /attendance/days:
+    get:
+      summary: 按人、按考勤日取完整明细（记录 + 打卡流水）
+      parameters:
+        - name: employeeNo
+          in: query
+          required: true
+          schema: { type: string }
+        - name: date
+          in: query
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DayDetail' }
+        '400': { description: 参数不完整 }
+        '401': { description: API Key 缺失或错误 }
+        '404': { description: 工号不存在 }
