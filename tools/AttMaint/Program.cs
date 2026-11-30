@@ -1,5 +1,6 @@
-using AttendanceSystem.Data;
+﻿using AttendanceSystem.Data;
 using AttendanceSystem.Models.Entities;
+using AttendanceSystem.Models.DTOs;
 using AttendanceSystem.Models.Enums;
 using AttendanceSystem.Models.Options;
 using AttendanceSystem.Services.Implementations;
@@ -24,7 +25,7 @@ using Microsoft.Extensions.Options;
 
 string? Arg(string name) => args.SkipWhile(a => a != name).Skip(1).FirstOrDefault();
 var appsettings = Arg("--appsettings") ?? "appsettings.json";
-var userNo      = Arg("--user-no") ?? throw new ArgumentException("缺少 --user-no");
+var userNo      = Arg("--user-no");
 var dryRun      = args.Contains("--dry-run");
 
 var cfg = new ConfigurationBuilder()
@@ -39,6 +40,30 @@ await using var db = new AttendanceDbContext(builder.Options);
 var appSettings = cfg.GetSection(AppSettingsOptions.SectionName).Get<AppSettingsOptions>() ?? new AppSettingsOptions();
 var attendance = new AttendanceService(db, Options.Create(appSettings), NullLogger<AttendanceService>.Instance);
 
+// ── 轻量动作：按审批人批量通过指定申请单号（维护工具用；走正式审批写回逻辑）──
+if (args.Contains("--approve-requests"))
+{
+    var requestNos = (Arg("--request-nos") ?? throw new ArgumentException("缺少 --request-nos（逗号分隔）"))
+        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    var approverNo = Arg("--approver-no") ?? throw new ArgumentException("缺少 --approver-no");
+    var approver = await db.Users.FirstOrDefaultAsync(u => u.EmployeeNo == approverNo)
+                   ?? throw new InvalidOperationException($"找不到审批人工号 {approverNo}");
+    var approvalSvc = new ApprovalService(db, attendance, Options.Create(appSettings));
+    foreach (var no in requestNos)
+    {
+        var req = await db.ApprovalRequests.FirstOrDefaultAsync(a => a.RequestNo == no);
+        if (req is null) { Console.WriteLine($"{no}：找不到申请单"); continue; }
+        var ok = await approvalSvc.HandleApprovalAsync(approver.Id, new HandleApprovalDto
+        {
+            ApprovalRequestId = req.Id,
+            IsApproved = true,
+            Comment = "管理员核实后通过"
+        });
+        Console.WriteLine($"{no}：{(ok ? "已通过" : "未通过（不是当前审批人/前置未完成）")}");
+    }
+    return;
+}
+if (userNo is null) throw new ArgumentException("缺少 --user-no");
 // ── 轻量动作：按现有上下班卡重算某人某天的工时/状态/迟到早退（打卡类型被误判后订正记录用）──
 if (args.Contains("--recalc-hours"))
 {
