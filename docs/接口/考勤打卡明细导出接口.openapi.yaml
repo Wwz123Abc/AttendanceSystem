@@ -1,0 +1,88 @@
+openapi: 3.0.3
+info:
+  title: 考勤打卡明细导出接口
+  version: 1.0.0
+  description: |
+    按公司《考勤打卡明细导出模板》提供的只读接口。
+    请求体：startDate、endDate、deptIds、userIds、templateCode。
+    响应：IsSuccess / Code / ErrorMessage / Data { Total, ExportTime, TaskId, Rows }。
+    时间均为 Asia/Shanghai（+08:00）；attendanceDate 是考勤归属日。
+servers:
+  - url: https://adt.colibri.com.cn:15080
+    description: 公网地址（必须带 :15080）
+security:
+  - IntegrationKey: []
+components:
+  securitySchemes:
+    IntegrationKey:
+      type: apiKey
+      in: header
+      name: X-Integration-Key
+      description: 考勤系统管理员提供的集成密钥
+  schemas:
+    ExportClockDetailRequest:
+      type: object
+      required: [startDate, endDate]
+      properties:
+        startDate: { type: string, format: date, example: "2026-11-01" }
+        endDate: { type: string, format: date, example: "2026-11-30" }
+        deptIds:
+          type: array
+          items: { type: integer, format: int64 }
+          example: [16]
+        userIds:
+          type: array
+          items: { type: string }
+          example: ["0032942"]
+        templateCode: { type: string, example: "detail", description: "detail=明细，当前只支持该值" }
+    Row:
+      type: object
+      properties:
+        employeeNo: { type: string, example: "0032942" }
+        employeeName: { type: string, example: "张守军" }
+        deptName: { type: string, example: "南部地区" }
+        positionName: { type: string, example: "电气熟手" }
+        attendanceDate: { type: string, format: date, example: "2026-11-09" }
+        shiftName: { type: string, example: "白班1" }
+        clockInTime: { type: string, example: "2026-11-09 08:30" }
+        clockOutTime: { type: string, example: "2026-11-09 22:01" }
+        punchLocation: { type: string, example: "管理员补卡:维护工具、MobileFace" }
+        punchType: { type: string, example: "补卡申请" }
+        lateMinutes: { type: integer, nullable: true, example: 0 }
+        earlyLeaveMinutes: { type: integer, nullable: true, example: 0 }
+        isMissingPunch: { type: boolean, example: false }
+        remark: { type: string, example: "加班已审批通过（JB202611090184），3.5 小时" }
+    Data:
+      type: object
+      properties:
+        Total: { type: integer, example: 1 }
+        ExportTime: { type: string, example: "2026-11-27 14:10:00" }
+        TaskId: { type: string, example: "" }
+        Rows:
+          type: array
+          items: { $ref: '#/components/schemas/Row' }
+    Response:
+      type: object
+      properties:
+        IsSuccess: { type: boolean, example: true }
+        Code: { type: string, example: "200" }
+        ErrorMessage: { type: string, example: "" }
+        Data: { $ref: '#/components/schemas/Data' }
+paths:
+  /api/AttendanceExport/ExportClockDetail:
+    post:
+      summary: 导出考勤打卡明细
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExportClockDetailRequest' }
+      responses:
+        '200':
+          description: 成功（业务失败时 IsSuccess=false，Code 为业务错误码）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Response' }
+        '401': { description: API Key 缺失或错误 }
+        '429': { description: 请求过于频繁 }
+        '503': { description: 集成接口未配置 }

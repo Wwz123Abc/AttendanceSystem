@@ -1,0 +1,139 @@
+﻿using AttendanceSystem.Data;
+using AttendanceSystem.Middlewares;
+using AttendanceSystem.Models.Entities;
+using AttendanceSystem.Models.Enums;
+using AttendanceSystem.Pages.Admin;
+using AttendanceSystem.Services.Implementations;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc.RazorPages;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using AttendanceSystem.Models.Options;
+
+namespace AttendanceSystem.Tests;
+
+/// <summary>批量排班：休息（取消当天排班）和"改白班时同时取消前一天夜班"。</summary>
+public class ShiftRestAndPreviousNightTests : IDisposable
+{
+    private static readonly IOptions<AppSettingsOptions> AppOptions = Options.Create(new AppSettingsOptions());
+    private readonly SqliteConnection _connection;
+
+    public ShiftRestAndPreviousNightTests()
+    {
+        _connection = new SqliteConnection("DataSource=:memory:");
+        _connection.Open();
+        using var db = CreateContext();
+        db.Database.EnsureCreated();
+    }
+
+    public void Dispose() => _connection.Dispose();
+
+    private AttendanceDbContext CreateContext() =>
+        new(new DbContextOptionsBuilder<AttendanceDbContext>().UseSqlite(_connection).Options);
+
+    private static ShiftManageModel PageFor(AttendanceDbContext db, CurrentUser cu)
+    {
+        var http = new DefaultHttpContext();
+        http.Items["CurrentUser"] = cu;
+        var attendance = new AttendanceService(db, AppOptions, NullLogger<AttendanceService>.Instance);
+        return new ShiftManageModel(db, new DeptScopeService(db), attendance, NullLogger<ShiftManageModel>.Instance)
+        {
+            PageContext = new PageContext { HttpContext = http }
+        };
+    }
+
+    private (int UserId, int GroupId, int DayId, int NightId) Seed()
+    {
+        using var db = CreateContext();
+        var group = new AttendanceGroup { GroupName = "测试组" };
+        db.AttendanceGroups.Add(group);
+        db.SaveChanges();
+        var day = new ShiftSchedule { AttendanceGroupId = group.Id, ShiftName = "白班", WorkStartTime = new TimeOnly(8, 30), WorkEndTime = new TimeOnly(17, 30), IsCrossDay = false, StandardWorkHours = 8 };
+        var night = new ShiftSchedule { AttendanceGroupId = group.Id, ShiftName = "晚班", WorkStartTime = new TimeOnly(20, 30), WorkEndTime = new TimeOnly(5, 30), IsCrossDay = true, StandardWorkHours = 8 };
+        db.ShiftSchedules.AddRange(day, night);
+        db.SaveChanges();
+        var user = new User { EmployeeNo = "T001", RealName = "测试员工", PasswordHash = "x", IsActive = true, Role = UserRole.Employee, AttendanceGroupId = group.Id, HireDate = new DateOnly(2026, 1, 1) };
+        db.Users.Add(user);
+        db.SaveChanges();
+        return (user.Id, group.Id, day.Id, night.Id);
+    }
+
+    private static DateOnly Future(int days) => DateOnly.FromDateTime(DateTime.Today).AddDays(days);
+
+    [Fact]
+    public async Task 休息排班_删除排班和没有打卡的旷工记录()
+    {
+        var (uid, _, dayId, _) = Seed();
+        var date = Future(10);
+        using (var db = CreateContext())
+        {
+            db.ShiftAssignments.Add(new ShiftAssignment { UserId = uid, WorkDate = date, ShiftScheduleId = dayId, CreatedAt = DateTime.Now });
+            db.AttendanceRecords.Add(new AttendanceRecord { UserId = uid, WorkDate = date, AttendanceStatus = AttendanceStatus.Absent });
+            await db.SaveChangesAsync();
+        }
+
+        using (var db = CreateContext())
+        {
+            var page = PageFor(db, new CurrentUser { UserId = 999, Role = UserRole.Admin });
+            page.AssignShiftId = ShiftManageModel.RestShiftId;
+            page.AssignStart = date.ToString("yyyy-MM-dd");
+            page.AssignEnd = date.ToString("yyyy-MM-dd");
+            page.AssignUserIds = [uid];
+            await page.OnPostAssignAsync();
+            Assert.True(string.IsNullOrEmpty(page.ErrorMessage), page.ErrorMessage);
+        }
+
+        using var check = CreateContext();
+        Assert.False(await check.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == date));
+        Assert.False(await check.AttendanceRecords.AnyAsync(r => r.UserId == uid && r.WorkDate == date));
+    }
+
+    [Fact]
+    public async Task 改白班时_前一天夜班未取消会提示_勾选后一起取消()
+    {
+        var (uid, _, dayId, nightId) = Seed();
+        var day = Future(10);
+        var previousNight = day.AddDays(-1);
+        using (var db = CreateContext())
+        {
+            db.ShiftAssignments.Add(new ShiftAssignment { UserId = uid, WorkDate = previousNight, ShiftScheduleId = nightId, CreatedAt = DateTime.Now });
+            db.AttendanceRecords.Add(new AttendanceRecord { UserId = uid, WorkDate = previousNight, AttendanceStatus = AttendanceStatus.Absent });
+            await db.SaveChangesAsync();
+        }
+
+        using (var db = CreateContext())
+        {
+            var page = PageFor(db, new CurrentUser { UserId = 999, Role = UserRole.Admin });
+            page.AssignShiftId = dayId;
+            page.AssignStart = day.ToString("yyyy-MM-dd");
+            page.AssignEnd = day.ToString("yyyy-MM-dd");
+            page.AssignUserIds = [uid];
+            await page.OnPostAssignAsync();
+            Assert.Contains("还有", page.ErrorMessage);
+        }
+        using (var check = CreateContext())
+        {
+            Assert.True(await check.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == previousNight));
+            Assert.False(await check.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == day));
+        }
+
+        using (var db = CreateContext())
+        {
+            var page = PageFor(db, new CurrentUser { UserId = 999, Role = UserRole.Admin });
+            page.AssignShiftId = dayId;
+            page.AssignStart = day.ToString("yyyy-MM-dd");
+            page.AssignEnd = day.ToString("yyyy-MM-dd");
+            page.AssignUserIds = [uid];
+            page.CancelPreviousNight = true;
+            await page.OnPostAssignAsync();
+            Assert.True(string.IsNullOrEmpty(page.ErrorMessage), page.ErrorMessage);
+        }
+
+        using var final = CreateContext();
+        Assert.False(await final.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == previousNight));
+        Assert.True(await final.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == day && a.ShiftScheduleId == dayId));
+        Assert.False(await final.AttendanceRecords.AnyAsync(r => r.UserId == uid && r.WorkDate == previousNight));
+    }
+}

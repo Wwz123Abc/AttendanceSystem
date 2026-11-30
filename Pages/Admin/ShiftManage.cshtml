@@ -142,11 +142,13 @@
                         <label class="form-label fw-semibold">选择班次</label>
                         <select asp-for="AssignShiftId" class="form-select">
                             <option value="">-- 选择班次 --</option>
+                            <option value="-1">休息（取消当天排班）</option>
                             @foreach (var s in Model.Shifts)
                             {
                                 <option value="@s.Id">@s.ShiftName（@s.AttendanceGroup?.GroupName · @s.WorkStartTime.ToString("HH:mm")-@s.WorkEndTime.ToString("HH:mm")）</option>
                             }
                         </select>
+                        <div class="form-text">选“休息”会删除所选日期的排班；如果这天只是没上班，不会记旷工。</div>
                     </div>
                     <div class="row g-2 mb-3">
                         <div class="col-6">
@@ -162,6 +164,11 @@
                         <input asp-for="AllowOverwritePast" class="form-check-input" type="checkbox" id="allowOverwritePast" />
                         <label class="form-check-label" for="allowOverwritePast">允许覆盖"今天之前"已经排过的班次</label>
                         <div class="form-text">默认不勾：今天之前已有排班的日期会跳过，避免历史工时被按新班次重新解释；只补排没排过班的日期。</div>
+                    </div>
+                    <div class="form-check mb-3">
+                        <input asp-for="CancelPreviousNight" class="form-check-input" type="checkbox" id="cancelPreviousNight" />
+                        <label class="form-check-label fw-semibold" for="cancelPreviousNight">同时取消开始日期前一天的夜班</label>
+                        <div class="form-text">例如 6 号开始改白班，5 号晚上原本是夜班：勾选后会把 5 号夜班改为休息，避免系统仍要求 5 号晚上上班。只有开始日期前一天是夜班时才会生效。</div>
                     </div>
                     <div class="mb-3">
                         <div class="d-flex justify-content-between align-items-center mb-1">

@@ -1,4 +1,4 @@
-using Microsoft.AspNetCore.Authorization;
+﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.EntityFrameworkCore;
@@ -6,6 +6,7 @@ using AttendanceSystem.Data;
 using AttendanceSystem.Helpers;
 using AttendanceSystem.Middlewares;
 using AttendanceSystem.Models.Entities;
+using AttendanceSystem.Models.Enums;
 using AttendanceSystem.Services.Implementations;
 using AttendanceSystem.Services.Interfaces;
 
@@ -82,6 +83,8 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
     [BindProperty] public List<int> AssignUserIds { get; set; } = [];  // 勾选的员工（可跨组）
     [BindProperty] public bool      AssignAll     { get; set; }        // 是否所选组全部成员
     [BindProperty] public bool      AllowOverwritePast { get; set; }   // 是否允许覆盖"今天之前"已有的排班（默认不允许）
+    [BindProperty] public bool      CancelPreviousNight { get; set; }   // 排白班时，同时取消开始日期的前一天夜班
+    public const int RestShiftId = -1;   // 批量排班选择"休息（取消当天排班）"
 
     /// <summary>对账加班的人天上限：排班保存后同步对账已批准加班单，人 × 天太多会拖慢请求，超过就不自动对账。</summary>
     private const int MaxReconcilePersonDays = 3000;
@@ -477,16 +480,13 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
         try
         {
             if (AssignShiftId == 0)
-                throw new Exception("请先选择班次");
+                throw new Exception("请先选择班次，或选择“休息（取消当天排班）”");
             if (!DateOnly.TryParse(AssignStart, out start) || !DateOnly.TryParse(AssignEnd, out end))
                 throw new Exception("日期格式不正确");
             if (end < start)
                 throw new Exception("结束日期不能早于开始日期");
-            var shift = await db.ShiftSchedules.FindAsync(AssignShiftId) ?? throw new Exception("班次不存在");
 
             var cu = HttpContext.GetRequiredUser();
-            if (!await IsGroupInScopeAsync(cu, shift.AttendanceGroupId))
-                throw new Exception("无权使用该班次排班");
 
             // 受限管理员：只能选自己范围内的考勤组/员工来排班，绕过界面直接 POST 别的分公司的
             // 组 id/员工 id 都会在这里被过滤掉
@@ -519,6 +519,50 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
             // 取这些人的入职日期：还没入职的日子不排班
             var hireDates = await db.Users.Where(u => userIds.Contains(u.Id))
                 .ToDictionaryAsync(u => u.Id, u => u.HireDate);
+
+            // 批量选“休息”：删除所选日期的排班，并把没有打卡的空旷工/未打卡记录一起清掉。
+            if (AssignShiftId == RestShiftId)
+                return await CancelAssignmentsForRestAsync(cu, start, end, userIds);
+
+            var shift = await db.ShiftSchedules.FindAsync(AssignShiftId) ?? throw new Exception("班次不存在");
+            if (!await IsGroupInScopeAsync(cu, shift.AttendanceGroupId))
+                throw new Exception("无权使用该班次排班");
+
+            // 从夜班切白班：检查开始日期前一天是否还有夜班。
+            // 例如 6 号改白班，5 号晚上仍是夜班；不取消 5 号夜班，系统会继续要求员工 5 号晚上上班。
+            var previousNightAssignments = new List<ShiftAssignment>();
+            var previousNightKeys = new HashSet<(int UserId, DateOnly WorkDate)>();
+            if (!shift.IsCrossDay && start > DateOnly.MinValue)
+            {
+                var previousDay = start.AddDays(-1);
+                previousNightAssignments = (await db.ShiftAssignments.Include(a => a.ShiftSchedule)
+                        .Where(a => userIds.Contains(a.UserId) && a.WorkDate == previousDay)
+                        .ToListAsync())
+                    .Where(a => IsNightShift(a.ShiftSchedule))
+                    .ToList();
+                if (previousNightAssignments.Count > 0)
+                {
+                    if (!CancelPreviousNight)
+                    {
+                        var sampleNames = previousNightAssignments.Count <= 3
+                            ? string.Join("、", previousNightAssignments.Select(a =>
+                                db.Users.Where(u => u.Id == a.UserId).Select(u => u.RealName).FirstOrDefault() ?? $"UserId={a.UserId}"))
+                            : $"{previousNightAssignments.Count} 人";
+                        throw new Exception(
+                            $"{start:MM-dd} 的前一天 {previousDay:MM-dd} 还有夜班（{sampleNames}）。" +
+                            "如果前一天不上夜班，请勾选「同时取消开始日期前一天的夜班」后再提交。");
+                    }
+                    if (previousNightAssignments.Any(a => a.WorkDate < DateOnly.FromDateTime(DateTime.Today)) && !AllowOverwritePast)
+                        throw new Exception(
+                            $"{previousNightAssignments[0].WorkDate:MM-dd} 是今天之前的排班，取消前一日夜班属于修改历史排班；" +
+                            "请同时勾选「允许覆盖今天之前的排班」。");
+                }
+            }
+            foreach (var pn in previousNightAssignments)
+            {
+                previousNightKeys.Add((pn.UserId, pn.WorkDate));
+                guardMapExclude: ;
+            }
 
             // 计时工口径（2026-11-03 第 18 条）：夜班员工次日不得排白班。
             // 先把区间前后各一天已有的排班一次性查出来，再把"本批要排的这个班次"当作这两天实际生效的班次，
@@ -609,7 +653,31 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
                     count++;
                 }
             }
+            // 勾选了"同时取消开始日期前一天的夜班"：这里才真正删除，前面的校验都通过后才动数据。
+            if (previousNightAssignments.Count > 0)
+            {
+                var prevDate = previousNightAssignments[0].WorkDate;
+                var prevRecords = await db.AttendanceRecords
+                    .Where(r => userIds.Contains(r.UserId) && r.WorkDate == prevDate).ToListAsync();
+                var prevPunchKeys = (await db.AttendancePunches
+                        .Where(p => userIds.Contains(p.UserId) && p.PunchTime >= prevDate.ToDateTime(TimeOnly.MinValue)
+                                    && p.PunchTime < prevDate.AddDays(1).ToDateTime(TimeOnly.MinValue))
+                        .Select(p => new { p.UserId, p.PunchTime }).ToListAsync())
+                    .Select(p => (p.UserId, DateOnly.FromDateTime(p.PunchTime))).ToHashSet();
+                foreach (var pn in previousNightAssignments)
+                {
+                    shiftLog.Add(pn.UserId, pn.WorkDate, pn.ShiftScheduleId, pn.ShiftSchedule?.ShiftName,
+                        null, null, "取消（休息）", "排班管理（取消前一日夜班）", cu.UserId, cu.RealName);
+                    db.ShiftAssignments.Remove(pn);
+                    var rec = prevRecords.FirstOrDefault(r => r.UserId == pn.UserId);
+                    if (rec is not null && IsSafeToDeleteEmptyRecord(rec) && !prevPunchKeys.Contains((pn.UserId, pn.WorkDate)))
+                        db.AttendanceRecords.Remove(rec);
+                }
+            }
+
             await db.SaveChangesAsync();
+            if (previousNightAssignments.Count > 0)
+                await RefreshSummariesForAsync(previousNightAssignments.Select(a => (a.UserId, a.WorkDate)));
             if (count == 0)
                 throw new Exception("所选员工均未办理入职（入职日期未设置或晚于排班日期），未生成任何排班");
 
@@ -661,5 +729,84 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
         if (!string.IsNullOrEmpty(viewEnd))   parts.Add("viewEnd=" + viewEnd);
         var url = "/Admin/ShiftManage" + (parts.Count > 0 ? "?" + string.Join("&", parts) : "");
         return Redirect(url);
+    }
+    /// <summary>前一天的班次是不是夜班：跨天且上班时间不早于 17:00。用于"6号改白班时提示取消5号夜班"。</summary>
+    public static bool IsNightShift(ShiftSchedule? shift) =>
+        shift is { IsCrossDay: true } && shift.WorkStartTime.Hour >= 17;
+
+    /// <summary>休息/取消排班时，能不能安全删掉这天考勤记录：没有任何打卡、没有请假/加班、没有审批补卡备注。</summary>
+    private static bool IsSafeToDeleteEmptyRecord(AttendanceRecord r) =>
+        r.ClockInTime is null && r.ClockOutTime is null
+        && r.LeaveHours == 0 && r.OvertimeHours == 0
+        && (r.ApprovalNote is null
+            || (!r.ApprovalNote.Contains("审批", StringComparison.Ordinal)
+                && !r.ApprovalNote.Contains("补卡", StringComparison.Ordinal)));
+
+    /// <summary>批量把所选日期改为"休息"：删除排班；没有实际打卡的空旷工/未打卡记录一并删除。</summary>
+    private async Task<IActionResult> CancelAssignmentsForRestAsync(
+        CurrentUser cu, DateOnly start, DateOnly end, List<int> userIds)
+    {
+        var assignments = await db.ShiftAssignments.Include(a => a.ShiftSchedule)
+            .Where(a => userIds.Contains(a.UserId) && a.WorkDate >= start && a.WorkDate <= end)
+            .ToListAsync();
+        var records = await db.AttendanceRecords
+            .Where(r => userIds.Contains(r.UserId) && r.WorkDate >= start && r.WorkDate <= end)
+            .ToListAsync();
+        var punchKeys = (await db.AttendancePunches
+                .Where(p => userIds.Contains(p.UserId)
+                            && p.PunchTime >= start.ToDateTime(TimeOnly.MinValue)
+                            && p.PunchTime < end.AddDays(1).ToDateTime(TimeOnly.MinValue))
+                .Select(p => new { p.UserId, p.PunchTime }).ToListAsync())
+            .Select(p => (p.UserId, DateOnly.FromDateTime(p.PunchTime))).ToHashSet();
+
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var hireDates = await db.Users.Where(u => userIds.Contains(u.Id))
+            .ToDictionaryAsync(u => u.Id, u => u.HireDate);
+        var shiftLog = new ShiftAssignmentLogService(db);
+        var touched = new List<(int UserId, DateOnly WorkDate)>();
+        int canceled = 0, skippedPast = 0, skippedHire = 0;
+
+        foreach (var a in assignments)
+        {
+            if (a.WorkDate < today && !AllowOverwritePast) { skippedPast++; continue; }
+            if (!hireDates.TryGetValue(a.UserId, out var hire) || hire is null || hire.Value > a.WorkDate)
+            { skippedHire++; continue; }
+
+            shiftLog.Add(a.UserId, a.WorkDate, a.ShiftScheduleId, a.ShiftSchedule?.ShiftName,
+                null, null, "取消（休息）", "排班管理", cu.UserId, cu.RealName);
+            db.ShiftAssignments.Remove(a);
+            canceled++;
+            touched.Add((a.UserId, a.WorkDate));
+
+            var rec = records.FirstOrDefault(r => r.UserId == a.UserId && r.WorkDate == a.WorkDate);
+            if (rec is not null && IsSafeToDeleteEmptyRecord(rec) && !punchKeys.Contains((a.UserId, a.WorkDate)))
+                db.AttendanceRecords.Remove(rec);
+        }
+
+        await db.SaveChangesAsync();
+        await RefreshSummariesForAsync(touched);
+
+        SuccessMessage = $"已设为休息：取消 {canceled} 条排班"
+            + (skippedPast > 0 ? $"；跳过 {skippedPast} 条今天之前的排班（需勾选“允许覆盖今天之前的排班”）" : "")
+            + (skippedHire > 0 ? $"；跳过 {skippedHire} 条未入职日期" : "")
+            + (canceled == 0 ? "；没有找到可取消的排班" : "");
+        return RedirectToSelf(start.ToString("yyyy-MM-dd"), end.ToString("yyyy-MM-dd"));
+    }
+
+    /// <summary>按人+月份刷新月度汇总；汇总失败不影响排班保存。</summary>
+    private async Task RefreshSummariesForAsync(IEnumerable<(int UserId, DateOnly WorkDate)> changed)
+    {
+        foreach (var group in changed.GroupBy(x => (x.WorkDate.Year, x.WorkDate.Month)))
+        {
+            try
+            {
+                await attendanceService.GenerateMonthlySummaryAsync(
+                    group.Key.Year, group.Key.Month, group.Select(x => x.UserId).Distinct().ToList());
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "休息/取消排班后刷新 {Year}-{Month} 月度汇总失败", group.Key.Year, group.Key.Month);
+            }
+        }
     }
 }
