@@ -47,7 +47,7 @@ public class ShiftRestAndPreviousNightTests : IDisposable
     private (int UserId, int GroupId, int DayId, int NightId) Seed()
     {
         using var db = CreateContext();
-        var group = new AttendanceGroup { GroupName = "测试组" };
+        var group = new AttendanceGroup { GroupName = "测试组", HourlyWorkStartDate = new DateOnly(2026, 1, 1) };
         db.AttendanceGroups.Add(group);
         db.SaveChanges();
         var day = new ShiftSchedule { AttendanceGroupId = group.Id, ShiftName = "白班", WorkStartTime = new TimeOnly(8, 30), WorkEndTime = new TimeOnly(17, 30), IsCrossDay = false, StandardWorkHours = 8 };

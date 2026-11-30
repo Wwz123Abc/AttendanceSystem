@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.EntityFrameworkCore;
@@ -559,10 +559,7 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
                 }
             }
             foreach (var pn in previousNightAssignments)
-            {
                 previousNightKeys.Add((pn.UserId, pn.WorkDate));
-                guardMapExclude: ;
-            }
 
             // 计时工口径（2026-11-03 第 18 条）：夜班员工次日不得排白班。
             // 先把区间前后各一天已有的排班一次性查出来，再把"本批要排的这个班次"当作这两天实际生效的班次，
@@ -575,6 +572,9 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
                     .Where(a => userIds.Contains(a.UserId) && a.WorkDate >= start.AddDays(-1) && a.WorkDate <= end.AddDays(1))
                     .ToListAsync())
                 .ToDictionary(a => (a.UserId, a.WorkDate), a => a.ShiftSchedule);
+            // 已确认取消的前一日夜班不再参与“夜班后接白班”冲突校验，否则会误报冲突，删除逻辑执行不到。
+            foreach (var key in previousNightKeys)
+                guardMap.Remove(key);
             var conflicts = new List<string>();
             foreach (var gu in guardUsers)
             {
