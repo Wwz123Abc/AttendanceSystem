@@ -1,13 +1,13 @@
-﻿openapi: 3.0.3
+openapi: 3.0.3
 info:
-  title: 考勤打卡明细导出接口
-  version: 1.0.0
+  title: 考勤数据导出接口
+  version: 1.1.0
   description: |
-    按公司《考勤打卡明细导出模板》提供的只读接口。
-    请求体：startDate、endDate、deptIds、userIds、templateCode。
-    响应：IsSuccess / Code / ErrorMessage / Data { Total, ExportTime, TaskId, Rows }。
+    按公司考勤模板提供的只读接口：
+    1) POST /api/AttendanceExport/ExportClockDetail：每日打卡明细，含当天实际工时、加班、请假。
+    2) POST /api/AttendanceExport/ExportMonthlySummary：月度汇总报表，含月度总工时、总加班、出勤天数等。
+    公开只读接口，无需认证。
     时间均为 Asia/Shanghai（+08:00）；attendanceDate 是考勤归属日。
-    公开只读接口，无需认证（2026-11-30 按业务要求取消 API Key）。
 servers:
   - url: https://adt.colibri.com.cn:15080
     description: 公网地址（必须带 :15080）
@@ -21,14 +21,15 @@ components:
         endDate: { type: string, format: date, example: "2026-11-30" }
         deptIds:
           type: array
-          items: { type: integer, format: int64 }
+          items: { type: integer }
           example: [16]
         userIds:
           type: array
           items: { type: string }
+          description: 工号列表
           example: ["0032942"]
         templateCode: { type: string, example: "detail", description: "detail=明细，当前只支持该值" }
-    Row:
+    DetailRow:
       type: object
       properties:
         employeeNo: { type: string, example: "0032942" }
@@ -39,32 +40,86 @@ components:
         shiftName: { type: string, example: "白班1" }
         clockInTime: { type: string, example: "2026-11-09 08:30" }
         clockOutTime: { type: string, example: "2026-11-09 22:01" }
+        actualWorkHours: { type: number, format: double, example: 8 }
+        overtimeHours: { type: number, format: double, example: 3.5 }
+        leaveHours: { type: number, format: double, example: 0 }
         punchLocation: { type: string, example: "管理员补卡:维护工具、MobileFace" }
         punchType: { type: string, example: "补卡申请" }
         lateMinutes: { type: integer, nullable: true, example: 0 }
         earlyLeaveMinutes: { type: integer, nullable: true, example: 0 }
         isMissingPunch: { type: boolean, example: false }
         remark: { type: string, example: "加班已审批通过（JB202611090184），3.5 小时" }
-    Data:
+    DetailData:
       type: object
       properties:
         Total: { type: integer, example: 1 }
-        ExportTime: { type: string, example: "2026-11-27 14:10:00" }
+        ExportTime: { type: string, example: "2026-11-30 14:10:00" }
         TaskId: { type: string, example: "" }
         Rows:
           type: array
-          items: { $ref: '#/components/schemas/Row' }
-    Response:
+          items: { $ref: '#/components/schemas/DetailRow' }
+    DetailResponse:
       type: object
       properties:
         IsSuccess: { type: boolean, example: true }
         Code: { type: string, example: "200" }
         ErrorMessage: { type: string, example: "" }
-        Data: { $ref: '#/components/schemas/Data' }
+        Data: { $ref: '#/components/schemas/DetailData' }
+    ExportMonthlySummaryRequest:
+      type: object
+      required: [year, month]
+      properties:
+        year: { type: integer, example: 2026 }
+        month: { type: integer, example: 11 }
+        deptIds:
+          type: array
+          items: { type: integer }
+          example: [16]
+        userIds:
+          type: array
+          items: { type: string }
+          description: 工号列表
+          example: ["0032942"]
+    MonthlyRow:
+      type: object
+      properties:
+        employeeNo: { type: string, example: "0032942" }
+        employeeName: { type: string, example: "张守军" }
+        deptName: { type: string, example: "南部地区" }
+        positionName: { type: string, example: "电气熟手" }
+        year: { type: integer, example: 2026 }
+        month: { type: integer, example: 11 }
+        expectedWorkdays: { type: integer, example: 21 }
+        actualWorkdays: { type: number, format: double, example: 21 }
+        totalWorkHours: { type: number, format: double, example: 160 }
+        totalOvertimeHours: { type: number, format: double, example: 44 }
+        leaveDays: { type: number, format: double, example: 0 }
+        lateCount: { type: integer, example: 0 }
+        earlyLeaveCount: { type: integer, example: 0 }
+        absentDays: { type: integer, example: 0 }
+        notPunchedCount: { type: integer, example: 1 }
+        approvedCount: { type: integer, example: 15 }
+        updatedAt: { type: string, example: "2026-11-30 09:48:41" }
+    MonthlyData:
+      type: object
+      properties:
+        Total: { type: integer, example: 1 }
+        ExportTime: { type: string, example: "2026-11-30 14:10:00" }
+        TaskId: { type: string, example: "" }
+        Rows:
+          type: array
+          items: { $ref: '#/components/schemas/MonthlyRow' }
+    MonthlyResponse:
+      type: object
+      properties:
+        IsSuccess: { type: boolean, example: true }
+        Code: { type: string, example: "200" }
+        ErrorMessage: { type: string, example: "" }
+        Data: { $ref: '#/components/schemas/MonthlyData' }
 paths:
   /api/AttendanceExport/ExportClockDetail:
     post:
-      summary: 导出考勤打卡明细
+      summary: 导出考勤打卡明细（含每日实际工时、加班、请假）
       requestBody:
         required: true
         content:
@@ -75,6 +130,20 @@ paths:
           description: 成功（业务失败时 IsSuccess=false，Code 为业务错误码）
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Response' }
+              schema: { $ref: '#/components/schemas/DetailResponse' }
         '429': { description: 请求过于频繁 }
-        '503': { description: 集成接口未配置 }
+  /api/AttendanceExport/ExportMonthlySummary:
+    post:
+      summary: 导出月度考勤汇总报表
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExportMonthlySummaryRequest' }
+      responses:
+        '200':
+          description: 成功（业务失败时 IsSuccess=false，Code 为业务错误码）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MonthlyResponse' }
+        '429': { description: 请求过于频繁 }

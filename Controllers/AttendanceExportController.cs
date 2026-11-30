@@ -39,6 +39,9 @@ public sealed class AttendanceExportController(
         [JsonPropertyName("shiftName")] public string shiftName { get; set; } = "";
         [JsonPropertyName("clockInTime")] public string clockInTime { get; set; } = "";
         [JsonPropertyName("clockOutTime")] public string clockOutTime { get; set; } = "";
+        [JsonPropertyName("actualWorkHours")] public double actualWorkHours { get; set; }
+        [JsonPropertyName("overtimeHours")] public double overtimeHours { get; set; }
+        [JsonPropertyName("leaveHours")] public double leaveHours { get; set; }
         [JsonPropertyName("punchLocation")] public string punchLocation { get; set; } = "";
         [JsonPropertyName("punchType")] public string punchType { get; set; } = "";
         [JsonPropertyName("lateMinutes")] public int? lateMinutes { get; set; }
@@ -63,6 +66,43 @@ public sealed class AttendanceExportController(
         [JsonPropertyName("Data")] public ExportData? Data { get; set; }
     }
 
+    private sealed class MonthlyExportRow
+    {
+        [JsonPropertyName("employeeNo")] public string employeeNo { get; set; } = "";
+        [JsonPropertyName("employeeName")] public string employeeName { get; set; } = "";
+        [JsonPropertyName("deptName")] public string deptName { get; set; } = "";
+        [JsonPropertyName("positionName")] public string positionName { get; set; } = "";
+        [JsonPropertyName("year")] public int year { get; set; }
+        [JsonPropertyName("month")] public int month { get; set; }
+        [JsonPropertyName("expectedWorkdays")] public int expectedWorkdays { get; set; }
+        [JsonPropertyName("actualWorkdays")] public double actualWorkdays { get; set; }
+        [JsonPropertyName("totalWorkHours")] public double totalWorkHours { get; set; }
+        [JsonPropertyName("totalOvertimeHours")] public double totalOvertimeHours { get; set; }
+        [JsonPropertyName("leaveDays")] public double leaveDays { get; set; }
+        [JsonPropertyName("lateCount")] public int lateCount { get; set; }
+        [JsonPropertyName("earlyLeaveCount")] public int earlyLeaveCount { get; set; }
+        [JsonPropertyName("absentDays")] public int absentDays { get; set; }
+        [JsonPropertyName("notPunchedCount")] public int notPunchedCount { get; set; }
+        [JsonPropertyName("approvedCount")] public int approvedCount { get; set; }
+        [JsonPropertyName("updatedAt")] public string updatedAt { get; set; } = "";
+    }
+
+    private sealed class MonthlyExportData
+    {
+        [JsonPropertyName("Total")] public int Total { get; set; }
+        [JsonPropertyName("ExportTime")] public string ExportTime { get; set; } = "";
+        [JsonPropertyName("TaskId")] public string TaskId { get; set; } = "";
+        [JsonPropertyName("Rows")] public List<MonthlyExportRow> Rows { get; set; } = [];
+    }
+
+    private sealed class MonthlyExportResponse
+    {
+        [JsonPropertyName("IsSuccess")] public bool IsSuccess { get; set; }
+        [JsonPropertyName("Code")] public string Code { get; set; } = "";
+        [JsonPropertyName("ErrorMessage")] public string ErrorMessage { get; set; } = "";
+        [JsonPropertyName("Data")] public MonthlyExportData? Data { get; set; }
+    }
+
     public sealed class ExportClockDetailRequest
     {
         public string? startDate { get; set; }
@@ -70,6 +110,14 @@ public sealed class AttendanceExportController(
         public List<long>? deptIds { get; set; }
         public List<string>? userIds { get; set; }
         public string? templateCode { get; set; }
+    }
+
+    public sealed class ExportMonthlySummaryRequest
+    {
+        public int? year { get; set; }
+        public int? month { get; set; }
+        public List<long>? deptIds { get; set; }
+        public List<string>? userIds { get; set; }
     }
 
     [HttpPost("ExportClockDetail")]
@@ -182,6 +230,9 @@ public sealed class AttendanceExportController(
                     shiftName = shift?.ShiftName ?? "",
                     clockInTime = rec.ClockInTime?.ToString("yyyy-MM-dd HH:mm") ?? "",
                     clockOutTime = rec.ClockOutTime?.ToString("yyyy-MM-dd HH:mm") ?? "",
+                    actualWorkHours = (double)rec.ActualWorkHours,
+                    overtimeHours = (double)rec.OvertimeHours,
+                    leaveHours = (double)rec.LeaveHours,
                     punchLocation = punchLocation,
                     punchType = punchType,
                     lateMinutes = missing ? (int?)null : rec.LateMinutes,
@@ -195,6 +246,97 @@ public sealed class AttendanceExportController(
         rows = rows.OrderBy(x => x.attendanceDate).ThenBy(x => x.employeeNo).ToList();
         return Ok(Success(rows.Count, rows, DateTime.Now));
     }
+
+    /// <summary>月度考勤汇总报表：按年月返回每人的工时、加班、请假、迟到早退等统计。</summary>
+    [HttpPost("ExportMonthlySummary")]
+    public async Task<IActionResult> ExportMonthlySummary([FromBody] ExportMonthlySummaryRequest? request, CancellationToken ct = default)
+    {
+        var denied = EnsureAccess();
+        if (denied is not null) return denied;
+
+        if (request?.year is not { } year || request.month is not { } month)
+            return MonthlyFail("INVALID_REQUEST", "year、month 必填。");
+        if (year is < 2000 or > 2100 || month is < 1 or > 12)
+            return MonthlyFail("INVALID_MONTH", "year 必须在 2000-2100，month 必须在 1-12。");
+
+        var deptIds = request.deptIds?.Where(x => x > 0).Distinct().ToList() ?? [];
+        var employeeNos = request.userIds?
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => x.Trim()).Distinct().ToList() ?? [];
+
+        var usersQuery = db.Users.AsNoTracking()
+            .Where(u => u.Role == UserRole.Employee && !u.IsAttendanceExempt);
+        if (deptIds.Count > 0)
+            usersQuery = usersQuery.Where(u => u.DepartmentId != null && deptIds.Contains(u.DepartmentId.Value));
+        if (employeeNos.Count > 0)
+            usersQuery = usersQuery.Where(u => employeeNos.Contains(u.EmployeeNo));
+
+        var users = await usersQuery
+            .Select(u => new { u.Id, u.EmployeeNo, u.RealName, u.Position, u.DepartmentId })
+            .ToListAsync(ct);
+        if (users.Count == 0)
+            return Ok(MonthlySuccess(0, [], DateTime.Now));
+
+        var userIds = users.Select(u => u.Id).ToList();
+        var summaries = await db.MonthlyAttendanceSummaries.AsNoTracking()
+            .Where(s => s.Year == year && s.Month == month && userIds.Contains(s.UserId))
+            .ToListAsync(ct);
+        if (summaries.Count > MaxRows)
+            return MonthlyFail("ROW_LIMIT_EXCEEDED", $"本次查询超过 {MaxRows} 行，请按部门或工号缩小范围后重试。");
+
+        var deptNames = await db.Departments.AsNoTracking()
+            .Select(d => new { d.Id, d.DeptName })
+            .ToDictionaryAsync(x => x.Id, x => x.DeptName, ct);
+        var userById = users.ToDictionary(u => u.Id);
+        var rows = summaries
+            .Where(s => userById.ContainsKey(s.UserId))
+            .Select(s =>
+            {
+                var user = userById[s.UserId];
+                var deptName = user.DepartmentId is { } did && deptNames.TryGetValue(did, out var dn) ? dn : "";
+                return new MonthlyExportRow
+                {
+                    employeeNo = user.EmployeeNo,
+                    employeeName = user.RealName,
+                    deptName = deptName,
+                    positionName = user.Position ?? "",
+                    year = s.Year,
+                    month = s.Month,
+                    expectedWorkdays = s.ExpectedWorkdays,
+                    actualWorkdays = (double)s.ActualWorkdays,
+                    totalWorkHours = (double)s.TotalWorkHours,
+                    totalOvertimeHours = (double)s.TotalOvertimeHours,
+                    leaveDays = (double)s.LeaveDays,
+                    lateCount = s.LateCount,
+                    earlyLeaveCount = s.EarlyLeaveCount,
+                    absentDays = s.AbsentDays,
+                    notPunchedCount = s.NotPunchedCount,
+                    approvedCount = s.ApprovedCount,
+                    updatedAt = s.UpdatedAt.ToString("yyyy-MM-dd HH:mm:ss")
+                };
+            })
+            .OrderBy(x => x.employeeNo)
+            .ToList();
+
+        return Ok(MonthlySuccess(rows.Count, rows, DateTime.Now));
+    }
+
+    private static MonthlyExportResponse MonthlySuccess(int total, List<MonthlyExportRow> rows, DateTime exportTime) => new()
+    {
+        IsSuccess = true,
+        Code = "200",
+        ErrorMessage = "",
+        Data = new MonthlyExportData
+        {
+            Total = total,
+            ExportTime = exportTime.ToString("yyyy-MM-dd HH:mm:ss"),
+            TaskId = "",
+            Rows = rows
+        }
+    };
+
+    private IActionResult MonthlyFail(string code, string message, int httpStatus = 200) =>
+        StatusCode(httpStatus, new MonthlyExportResponse { IsSuccess = false, Code = code, ErrorMessage = message, Data = null });
 
     private static ExportResponse Success(int total, List<ExportRow> rows, DateTime exportTime) => new()
     {
