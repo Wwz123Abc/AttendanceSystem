@@ -653,6 +653,9 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
                     count++;
                 }
             }
+            if (count == 0)
+                throw new Exception("所选员工均未办理入职（入职日期未设置或晚于排班日期），未生成任何排班");
+
             // 勾选了"同时取消开始日期前一天的夜班"：这里才真正删除，前面的校验都通过后才动数据。
             if (previousNightAssignments.Count > 0)
             {
@@ -678,8 +681,6 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
             await db.SaveChangesAsync();
             if (previousNightAssignments.Count > 0)
                 await RefreshSummariesForAsync(previousNightAssignments.Select(a => (a.UserId, a.WorkDate)));
-            if (count == 0)
-                throw new Exception("所选员工均未办理入职（入职日期未设置或晚于排班日期），未生成任何排班");
 
             // 排班补上/改了：这段日期里已经批准的加班单，按新排的班次重新对一遍（加班只记班次上下班时间之外的部分），
             // 避免"先提交加班、后补排班"造成正班和加班重复计算

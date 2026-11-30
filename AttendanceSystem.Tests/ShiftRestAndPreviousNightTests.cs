@@ -1,4 +1,4 @@
-﻿using AttendanceSystem.Data;
+using AttendanceSystem.Data;
 using AttendanceSystem.Middlewares;
 using AttendanceSystem.Models.Entities;
 using AttendanceSystem.Models.Enums;
@@ -88,6 +88,39 @@ public class ShiftRestAndPreviousNightTests : IDisposable
         using var check = CreateContext();
         Assert.False(await check.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == date));
         Assert.False(await check.AttendanceRecords.AnyAsync(r => r.UserId == uid && r.WorkDate == date));
+    }
+
+    [Fact]
+    public async Task 目标日没有人能排班时_取消前一日夜班不能先保存()
+    {
+        var (uid, _, dayId, nightId) = Seed();
+        var day = Future(10);
+        var previousNight = day.AddDays(-1);
+        using (var db = CreateContext())
+        {
+            var user = await db.Users.SingleAsync(u => u.Id == uid);
+            user.HireDate = day.AddDays(1);   // 目标日还没入职，必然 count=0
+            db.ShiftAssignments.Add(new ShiftAssignment { UserId = uid, WorkDate = previousNight, ShiftScheduleId = nightId, CreatedAt = DateTime.Now });
+            db.AttendanceRecords.Add(new AttendanceRecord { UserId = uid, WorkDate = previousNight, AttendanceStatus = AttendanceStatus.Absent });
+            await db.SaveChangesAsync();
+        }
+
+        using (var db = CreateContext())
+        {
+            var page = PageFor(db, new CurrentUser { UserId = 999, Role = UserRole.Admin });
+            page.AssignShiftId = dayId;
+            page.AssignStart = day.ToString("yyyy-MM-dd");
+            page.AssignEnd = day.ToString("yyyy-MM-dd");
+            page.AssignUserIds = [uid];
+            page.CancelPreviousNight = true;
+            await page.OnPostAssignAsync();
+            Assert.Contains("未生成任何排班", page.ErrorMessage);
+        }
+
+        using var check = CreateContext();
+        Assert.True(await check.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == previousNight));
+        Assert.False(await check.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == day));
+        Assert.True(await check.AttendanceRecords.AnyAsync(r => r.UserId == uid && r.WorkDate == previousNight));
     }
 
     [Fact]
