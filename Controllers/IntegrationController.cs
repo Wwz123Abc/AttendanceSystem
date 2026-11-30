@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using AttendanceSystem.Data;
 using AttendanceSystem.Helpers;
 using AttendanceSystem.Models.Enums;
@@ -15,7 +13,7 @@ namespace AttendanceSystem.Controllers;
 /// <summary>
 /// 外部系统只读集成接口。
 ///
-/// 认证：请求头 X-Integration-Key，必须等于环境变量 ATTENDANCE_INTEGRATION_API_KEY。
+/// 认证：公开只读接口，无需 API Key。
 /// 数据：只返回考勤记录和打卡流水，不返回照片、密码、身份证等敏感字段。
 /// 实时：目标系统每 10 秒用 updatedSince 拉增量；记录变化后再按天取完整打卡明细。
 /// </summary>
@@ -27,7 +25,6 @@ public sealed class IntegrationController(
     IOptions<IntegrationOptions> integrationOptions,
     ILogger<IntegrationController> logger) : ControllerBase
 {
-    private const string ApiKeyHeader = "X-Integration-Key";
     private const int MaxPageSize = 500;
 
     /// <summary>健康检查，不校验密钥，只用于监控接口是否可达。</summary>
@@ -216,23 +213,9 @@ public sealed class IntegrationController(
     }
 
     /// <summary>校验集成密钥和简单限流；通过返回 null。</summary>
+    /// <summary>公开接口只做限流，不再校验 API Key。</summary>
     private IActionResult? EnsureAccess()
     {
-        var configuredKey = integrationOptions.Value.ApiKey;
-        if (string.IsNullOrWhiteSpace(configuredKey))
-        {
-            logger.LogError("集成接口未配置 API Key（环境变量 ATTENDANCE_INTEGRATION_API_KEY）");
-            return StatusCode(StatusCodes.Status503ServiceUnavailable,
-                new { code = "integration_not_configured", message = "集成接口暂未启用，请联系考勤系统管理员。" });
-        }
-
-        var provided = Request.Headers[ApiKeyHeader].FirstOrDefault();
-        if (string.IsNullOrEmpty(provided) || !FixedTimeEqual(configuredKey, provided))
-        {
-            logger.LogWarning("集成接口认证失败，来源 IP={Ip}", HttpContext.Connection.RemoteIpAddress);
-            return Unauthorized(new { code = "invalid_api_key", message = "X-Integration-Key 缺失或不正确。" });
-        }
-
         var max = integrationOptions.Value.RequestsPerMinute;
         if (max > 0)
         {
@@ -245,12 +228,5 @@ public sealed class IntegrationController(
             }
         }
         return null;
-    }
-
-    private static bool FixedTimeEqual(string expected, string actual)
-    {
-        var a = Encoding.UTF8.GetBytes(expected);
-        var b = Encoding.UTF8.GetBytes(actual);
-        return a.Length == b.Length && CryptographicOperations.FixedTimeEquals(a, b);
     }
 }

@@ -9,15 +9,7 @@ info:
 servers:
   - url: https://adt.colibri.com.cn:15080/api/integration/v1
     description: 公网地址（必须带 :15080）
-security:
-  - IntegrationKey: []
 components:
-  securitySchemes:
-    IntegrationKey:
-      type: apiKey
-      in: header
-      name: X-Integration-Key
-      description: 考勤系统管理员提供的集成密钥
   schemas:
     Record:
       type: object
@@ -125,7 +117,6 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/RecordPage' }
         '400': { description: 参数不完整或日期范围不合法, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-        '401': { description: API Key 缺失或错误, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '429': { description: 请求过于频繁 }
         '503': { description: 集成接口未配置 }
   /attendance/days:
@@ -147,5 +138,4 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/DayDetail' }
         '400': { description: 参数不完整 }
-        '401': { description: API Key 缺失或错误 }
         '404': { description: 工号不存在 }

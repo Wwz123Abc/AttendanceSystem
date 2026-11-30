@@ -189,15 +189,9 @@ builder.Services.Configure<ZKDeviceOptions>(
     builder.Configuration.GetSection(ZKDeviceOptions.SectionName));
 builder.Services.AddScoped<IZKDeviceSyncService, ZKDeviceSyncService>();
 
-// ── 外部系统只读集成接口：密钥只从环境变量 ATTENDANCE_INTEGRATION_API_KEY 读取 ─────────
+// ── 外部系统只读集成接口：公开接口，不再配置 API Key ───────────────────────────
 builder.Services.Configure<IntegrationOptions>(
     builder.Configuration.GetSection(IntegrationOptions.SectionName));
-builder.Services.AddOptions<IntegrationOptions>()
-    .PostConfigure<IConfiguration>((o, config) =>
-    {
-        if (string.IsNullOrWhiteSpace(o.ApiKey))
-            o.ApiKey = config["ATTENDANCE_INTEGRATION_API_KEY"];
-    });
 
 // ── 智能助手（AGENT）：DeepSeek 对话引擎 + 会话编排 + 动作审核 ────────────────────
 // 密钥约定：ApiKey 不写进 appsettings，从环境变量 AGENT_API_KEY 读取。
