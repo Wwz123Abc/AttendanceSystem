@@ -6,7 +6,8 @@
 
     var HOURS = [], MINUTES = [];
     for (var h = 0; h < 24; h++) HOURS.push((h < 10 ? '0' : '') + h);
-    for (var m = 0; m < 60; m += 5) MINUTES.push((m < 10 ? '0' : '') + m);
+    // 分钟必须能选任意值：管理员补卡的只读时间框要能选 20:33 这种实际打卡时间。
+    for (var m = 0; m < 60; m++) MINUTES.push((m < 10 ? '0' : '') + m);
 
     var currentInput = null;
     var panel = null, backdrop = null;
@@ -203,6 +204,11 @@
 
     function open(input) {
         buildPanel();
+        // Bootstrap 模态框会把焦点限制在 .modal 内部；面板挂在 body 上时，点里面的
+        // 年/月/日/时/分会被焦点陷阱抢回。把面板和遮罩放进当前输入框所在的模态框。
+        var container = (input.closest && input.closest('.modal')) || document.body;
+        if (backdrop.parentNode !== container) container.appendChild(backdrop);
+        if (panel.parentNode !== container) container.appendChild(panel);
         currentInput = input;
         var kind = input.getAttribute('data-dt');
         var isDateOnly = kind === 'date';

@@ -1,4 +1,4 @@
-// 每种申请类型对应哪几个"必填"的日期/时间字段（id）
+﻿// 每种申请类型对应哪几个"必填"的日期/时间字段（id）
 const REQUIRED_FIELDS_BY_TYPE = {
     Leave:              ['fLeaveStart', 'fLeaveEnd'],
     PunchReplenishment: ['fPunchDate', 'fPunchTime'],   // 打卡时间也是必填：手机浏览器的时间框可能显示默认值但其实没选，提交后被服务器拒绝
@@ -39,6 +39,17 @@ function toLocalInputValue(d) {   // Date -> "yyyy-MM-dd HH:mm"（显示用空�
 function toDateInputValue(d) {    // Date -> "yyyy-MM-dd"，date 输入框要的格式
     return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
 }
+
+function parseDateTimeMs(value) {
+  const m = String(value || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
+  if (!m) return null;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] || 0), Number(m[5] || 0), Number(m[6] || 0)).getTime();
+}
+function isBefore(a, b) { const x = parseDateTimeMs(a), y = parseDateTimeMs(b); return x !== null && y !== null && x < y; }
+function isAfter(a, b) { const x = parseDateTimeMs(a), y = parseDateTimeMs(b); return x !== null && y !== null && x > y; }
+function endNotAfter(start, end) { const x = parseDateTimeMs(start), y = parseDateTimeMs(end); return x !== null && y !== null && y <= x; }
+
+
 // 当前时间以服务器为准：员工手机时钟可能被设错（曾出现年份 2626），不能直接 new Date()
 function serverNow() {
     const today = window.APP_TODAY;
@@ -86,7 +97,7 @@ fLeaveStart.min = leaveMinStr;
 fLeaveStart.max = maxAdvanceStr;
 fLeaveStart.addEventListener('change', function () {
     fLeaveEnd.min = this.value;
-    if (fLeaveEnd.value && fLeaveEnd.value <= this.value) fLeaveEnd.value = '';
+    if (fLeaveEnd.value && endNotAfter(this.value, fLeaveEnd.value)) fLeaveEnd.value = '';
 });
 
 // 补卡：补的是过去漏打的卡，日期不能选未来
@@ -108,7 +119,7 @@ fOvertimeEnd.max    = dayAfterTomorrowEndStr;
 fOvertimeStart.addEventListener('change', function () {
     fOvertimeEnd.min = this.value;
     fOvertimeEnd.max = overtimeEndMax(this.value);
-    if (fOvertimeEnd.value && fOvertimeEnd.value <= this.value) fOvertimeEnd.value = '';
+    if (fOvertimeEnd.value && endNotAfter(this.value, fOvertimeEnd.value)) fOvertimeEnd.value = '';
 });
 
 // 出差：开始时间最早只能选到今天0点（方便补提今天已经开始的出差），最晚只能提前3个月；结束时间不能早于开始时间
@@ -116,7 +127,7 @@ fTripStart.min = todayStartStr;
 fTripStart.max = maxAdvanceStr;
 fTripStart.addEventListener('change', function () {
     fTripEnd.min = this.value;
-    if (fTripEnd.value && fTripEnd.value <= this.value) fTripEnd.value = '';
+    if (fTripEnd.value && endNotAfter(this.value, fTripEnd.value)) fTripEnd.value = '';
 });
 
 // 提交前再兜底提示一次（和后端校验规则保持一致，避免用户手动输入绕过选择器限制）
@@ -124,9 +135,9 @@ document.querySelector('form[enctype]').addEventListener('submit', function (e) 
     const type = document.getElementById('applyTypeSelect').value;
     let msg = null;
     if (type === 'Leave') {
-        if (fLeaveStart.value && fLeaveStart.value < leaveMinStr) msg = '请假开始时间最早只能选到现在往前推24小时以内';
-        else if (fLeaveStart.value && fLeaveStart.value > maxAdvanceStr) msg = '请假开始时间最多只能提前3个月申请';
-        else if (fLeaveStart.value && fLeaveEnd.value && fLeaveEnd.value <= fLeaveStart.value) msg = '请假结束时间必须晚于开始时间';
+        if (fLeaveStart.value && isBefore(fLeaveStart.value, leaveMinStr)) msg = '请假开始时间最早只能选到现在往前推24小时以内';
+        else if (fLeaveStart.value && isAfter(fLeaveStart.value, maxAdvanceStr)) msg = '请假开始时间最多只能提前3个月申请';
+        else if (fLeaveStart.value && fLeaveEnd.value && endNotAfter(fLeaveStart.value, fLeaveEnd.value)) msg = '请假结束时间必须晚于开始时间';
     } else if (type === 'PunchReplenishment') {
         normalizePunchTime();
         if (fPunchTime.value && !/^([01]\d|2[0-3]):[0-5]\d$/.test(fPunchTime.value))
@@ -134,9 +145,9 @@ document.querySelector('form[enctype]').addEventListener('submit', function (e) 
         else if (fPunchDate.value && fPunchDate.value > todayStr) msg = '补卡日期不能晚于今天';
     } else if (type === 'Overtime') {
         if (fOvertimeStart.value && fOvertimeStart.value.slice(0, 10) < todayStr) msg = '加班申请不能事后补报，请在加班当天24点前提交（夜班员工可以提前一天提交）';
-        else if (fOvertimeStart.value && fOvertimeStart.value > tomorrowEndStr) msg = '加班申请最早只能提前一天提交（仅夜班员工），请在加班前一天或当天提交';
-        else if (fOvertimeStart.value && fOvertimeEnd.value && fOvertimeEnd.value <= fOvertimeStart.value) msg = '加班结束时间必须晚于开始时间';
-        else if (fOvertimeStart.value && fOvertimeEnd.value && fOvertimeEnd.value > overtimeEndMax(fOvertimeStart.value)) msg = '加班结束时间最晚只能选到开始日期的第二天24点前，一次申请只对应一天的加班（跨夜的加班如果确实超过这个范围，请分开提交）';
+        else if (fOvertimeStart.value && isAfter(fOvertimeStart.value, tomorrowEndStr)) msg = '加班申请最早只能提前一天提交（仅夜班员工），请在加班前一天或当天提交';
+        else if (fOvertimeStart.value && fOvertimeEnd.value && endNotAfter(fOvertimeStart.value, fOvertimeEnd.value)) msg = '加班结束时间必须晚于开始时间';
+        else if (fOvertimeStart.value && fOvertimeEnd.value && isAfter(fOvertimeEnd.value, overtimeEndMax(fOvertimeStart.value))) msg = '加班结束时间最晚只能选到开始日期的第二天24点前，一次申请只对应一天的加班（跨夜的加班如果确实超过这个范围，请分开提交）';
     } else if (type === 'ShiftChange') {
         const sd = document.getElementById('fShiftStart').value, ed = document.getElementById('fShiftEnd').value;
         const earliest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 3);
@@ -144,9 +155,9 @@ document.querySelector('form[enctype]').addEventListener('submit', function (e) 
         else if (sd && ed && ed < sd) msg = '转班结束日期不能早于开始日期';
         else if (sd && ed && (new Date(ed) - new Date(sd)) / 86400000 + 1 > 7) msg = '一张转班申请最多连续 7 天，请拆成多张提交';
     } else if (type === 'BusinessTrip') {
-        if (fTripStart.value && fTripStart.value < todayStartStr) msg = '出差开始时间不能早于今天0点';
-        else if (fTripStart.value && fTripStart.value > maxAdvanceStr) msg = '出差开始时间最多只能提前3个月申请';
-        else if (fTripStart.value && fTripEnd.value && fTripEnd.value <= fTripStart.value) msg = '出差结束时间必须晚于开始时间';
+        if (fTripStart.value && isBefore(fTripStart.value, todayStartStr)) msg = '出差开始时间不能早于今天0点';
+        else if (fTripStart.value && isAfter(fTripStart.value, maxAdvanceStr)) msg = '出差开始时间最多只能提前3个月申请';
+        else if (fTripStart.value && fTripEnd.value && endNotAfter(fTripStart.value, fTripEnd.value)) msg = '出差结束时间必须晚于开始时间';
     }
     if (msg) { e.preventDefault(); alert(msg); return; }
 
