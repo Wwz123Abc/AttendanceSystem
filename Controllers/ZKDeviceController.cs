@@ -97,6 +97,28 @@ public class ZKDeviceController(
         return Content(sb.ToString(), "text/plain", Gbk);
     }
 
+    /// <summary>
+    /// 设备照片/文件上传。当前系统不保存考勤抓拍照片，但必须返回 OK：
+    /// 部分 xFace 固件打开照片上传后会一直 POST /iclock/fdata，若 404 会卡在重试里，
+    /// 导致后面的打卡记录（ATTLOG）一直不推。这里确认设备合法后接收并丢弃，让设备继续上传打卡数据。
+    /// </summary>
+    [HttpPost("/iclock/fdata")]
+    [RequestSizeLimit(10 * 1024 * 1024)]
+    public async Task<IActionResult> UploadFile([FromQuery] string? SN, [FromQuery] string? table, CancellationToken ct)
+    {
+        if (!await IsKnownDeviceAsync(SN, ct))
+        {
+            LogUnknownDeviceAttempt(SN, nameof(UploadFile));
+            return Content("UNKNOWN DEVICE", "text/plain", Gbk);
+        }
+        await TouchLastSeenAsync(SN!, ct);
+
+        // 照片内容不落库、不落盘；读取掉请求体，避免设备认为连接没被消费而重试。
+        var bodyBytes = await ReadBodyBytesAsync();
+        logger.LogDebug("考勤机 {SN} 上传文件数据 table={Table} 长度={Length}，已接收并忽略", SN, table, bodyBytes.Length);
+        return Content("OK", "text/plain", Gbk);
+    }
+
     /// <summary>数据上传：设备真正推数据的地方，用 table 区分数据类型。</summary>
     [HttpPost("/iclock/cdata")]
     [RequestSizeLimit(10 * 1024 * 1024)]   // 匿名接口：单次上传最多 10MB（打卡记录/抓拍照远小于这个数），不再只靠全局 50MB
