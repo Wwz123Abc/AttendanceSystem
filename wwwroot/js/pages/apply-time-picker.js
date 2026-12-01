@@ -169,9 +169,15 @@
             ensureMinuteOption(t.m);
             minuteSel.value = t.m;
         });
+        // Esc 只关闭选择器，不能继续冒泡到 Bootstrap 模态框，否则会把未保存的班次编辑一起关掉。
+        // 用 capture 阶段拦截，保证比模态框自己的 keydown 处理更早执行。
         document.addEventListener('keydown', function (e) {
-            if (e.key === 'Escape' && panel.style.display === 'block') close();
-        });
+            if (e.key !== 'Escape' || !panel || panel.style.display !== 'block') return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            close();
+        }, true);
     }
 
     function daysInMonth(y, m) {
@@ -233,9 +239,15 @@
     }
 
     function close() {
+        var target = currentInput;
         if (panel) panel.style.display = 'none';
         if (backdrop) backdrop.style.display = 'none';
         currentInput = null;
+        // 关闭后把焦点还给原输入框：模态框里的选择器按 Esc 关闭后，
+        // 下一次 Esc 才能继续交给 Bootstrap 关闭模态框，也方便继续编辑。
+        if (target && document.documentElement.contains(target)) {
+            try { target.focus(); } catch (e) { /* 元素已不可聚焦时忽略 */ }
+        }
     }
 
     function apply() {
