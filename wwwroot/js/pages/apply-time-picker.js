@@ -46,7 +46,12 @@
     // 补卡的“打卡时间”旁边有一个独立的“补卡日期”输入框，选时间时一起选日期
     function pairedDateInput(input) {
         if (input.getAttribute('data-dt') !== 'time') return null;
-        return document.getElementById((input.id || '').replace(/Time$/, 'Date'));
+        var id = input.id || '';
+        // 只有 fPunchTime 这种“Time 结尾、配对 fPunchDate”的字段才带日期；
+        // WorkStart 这类纯时间字段不能把自身当配对日期，否则会多显示日期选择。
+        if (!/Time$/.test(id)) return null;
+        var paired = document.getElementById(id.replace(/Time$/, 'Date'));
+        return paired && paired !== input ? paired : null;
     }
 
     function showDateFor(input) {
@@ -258,28 +263,68 @@
         target.focus();
     }
 
-    function init() {
-        var inputs = document.querySelectorAll('input[data-dt="date"], input[data-dt="time"], input[data-dt="datetime"]');
-        for (let i = 0; i < inputs.length; i++) {
-            const input = inputs[i];
-            if (input.getAttribute('data-tp-ready') === '1') continue;
-            input.setAttribute('data-tp-ready', '1');
-            var wrap = document.createElement('div');
-            wrap.className = 'tp-wrap';
-            input.parentNode.insertBefore(wrap, input);
-            wrap.appendChild(input);
-            var btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'tp-btn';
-            btn.textContent = input.getAttribute('data-dt') === 'date' ? '选日期' : '选时间';
-            btn.addEventListener('click', function (ev) {
-                ev.preventDefault();
-                open(input);
-            });
-            wrap.appendChild(btn);
-        }
+    function initElement(input) {
+        if (!input || input.getAttribute('data-tp-ready') === '1') return false;
+        input.setAttribute('data-tp-ready', '1');
+        var wrap = document.createElement('div');
+        wrap.className = 'tp-wrap';
+        input.parentNode.insertBefore(wrap, input);
+        wrap.appendChild(input);
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'tp-btn';
+        btn.textContent = input.getAttribute('data-dt') === 'date' ? '选日期' : '选时间';
+        btn.title = btn.textContent;
+        btn.setAttribute('aria-label', btn.textContent);
+        btn.disabled = input.disabled;
+        btn.addEventListener('click', function (ev) {
+            ev.preventDefault();
+            if (input.disabled) return;
+            open(input);
+        });
+        wrap.appendChild(btn);
+        return true;
     }
 
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-    else init();
+    function init() {
+        var inputs = document.querySelectorAll('input[data-dt="date"], input[data-dt="time"], input[data-dt="datetime"]');
+        for (var i = 0; i < inputs.length; i++) initElement(inputs[i]);
+    }
+
+    // 有些页面（如用餐时间设置）会动态新增行；初始化只跑一次的话新输入框没有按钮。
+    // 监听 DOM 变化，对新出现的 [data-dt] 输入框补按钮；用 requestAnimationFrame 合并连续变化。
+    var pending = false;
+    function scheduleInit() {
+        if (pending) return;
+        pending = true;
+        (window.requestAnimationFrame || function (fn) { return setTimeout(fn, 16); })(function () {
+            pending = false;
+            init();
+        });
+    }
+
+    function watchDynamicInputs() {
+        if (!window.MutationObserver || !document.body) return;
+        new MutationObserver(function (mutations) {
+            for (var i = 0; i < mutations.length; i++) {
+                var added = mutations[i].addedNodes;
+                for (var j = 0; j < added.length; j++) {
+                    var node = added[j];
+                    if (node.nodeType !== 1) continue;
+                    if ((node.matches && node.matches('input[data-dt]')) ||
+                        (node.querySelector && node.querySelector('input[data-dt]'))) {
+                        scheduleInit();
+                        return;
+                    }
+                }
+            }
+        }).observe(document.body, { childList: true, subtree: true });
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', function () { init(); watchDynamicInputs(); });
+    } else {
+        init();
+        watchDynamicInputs();
+    }
 })();
