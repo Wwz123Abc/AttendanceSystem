@@ -245,14 +245,11 @@ public class UserManageModel(
                 DepartmentName = department,
                 PositionName = u.Position ?? "",
                 EmployeeNo = u.EmployeeNo,
-                ContractCompany = u.ContractCompany ?? "",
                 HireDate = u.HireDate?.ToString("yyyy-MM-dd"),
                 // 已停用但没填离职日期的老数据，用停用当天作为结束日期；仍为空则显示“日期未填”，不能显示成“至今”。
                 ResignDate = u.ResignDate?.ToString("yyyy-MM-dd")
                     ?? (u.IsActive ? null : u.DeactivatedAt?.ToString("yyyy-MM-dd")),
-                StatusText = u.IsBlacklisted ? "黑名单" : u.IsActive ? "在职" : "已停用",
-                IsActive = u.IsActive,
-                IsBlacklisted = u.IsBlacklisted
+                StatusText = u.IsBlacklisted ? "黑名单" : u.IsActive ? "在职" : "已停用"
             };
         }).ToList();
     }
@@ -283,11 +280,11 @@ public class UserManageModel(
 
     private static string BuildEmploymentHistorySummary(IEnumerable<EmploymentHistoryItemDto> items)
     {
-        var list = items.Where(i => i.IsActive || i.IsBlacklisted || !string.IsNullOrWhiteSpace(i.CompanyName)).ToList();
+        var list = items.Where(i => !string.IsNullOrWhiteSpace(i.CompanyName)).ToList();
         if (list.Count == 0) return "";
         var text = string.Join("；", list.Take(3).Select(i =>
             $"{i.CompanyName}{(string.IsNullOrWhiteSpace(i.DepartmentName) || i.DepartmentName == i.CompanyName ? "" : " / " + i.DepartmentName)}" +
-            $"（{i.HireDate ?? "日期未填"} ~ {(i.ResignDate ?? (i.IsActive ? "至今" : "日期未填"))}，{i.StatusText}）"));
+            $"（{i.HireDate ?? "日期未填"} ~ {(i.ResignDate ?? (i.StatusText == "在职" ? "至今" : "日期未填"))}，{i.StatusText}）"));
         return list.Count > 3 ? text + $"；等 {list.Count} 条" : text;
     }
 

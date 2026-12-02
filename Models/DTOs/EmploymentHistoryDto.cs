@@ -10,12 +10,9 @@ public sealed class EmploymentHistoryItemDto
     public string DepartmentName { get; set; } = "";
     public string PositionName { get; set; } = "";
     public string EmployeeNo { get; set; } = "";
-    public string ContractCompany { get; set; } = "";
     public string? HireDate { get; set; }
     public string? ResignDate { get; set; }
     public string StatusText { get; set; } = "";
-    public bool IsActive { get; set; }
-    public bool IsBlacklisted { get; set; }
 }
 
 public sealed class EmploymentHistoryResultDto

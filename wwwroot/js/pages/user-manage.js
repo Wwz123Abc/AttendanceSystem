@@ -183,7 +183,19 @@ function setScopedDeptId(id) {
 
 // 新增
 // ── 入职历史任职：新公司管理员/文员按身份证号查看旧公司的任职记录 ──
+let historyRequestSeq = 0;
+let historyAbortController = null;
+
+function invalidateEmploymentHistoryRequest() {
+    historyRequestSeq++;
+    if (historyAbortController) {
+        historyAbortController.abort();
+        historyAbortController = null;
+    }
+}
+
 function clearEmploymentHistory() {
+    invalidateEmploymentHistoryRequest();
     const wrap = document.getElementById('fEmploymentHistoryWrap');
     const box = document.getElementById('fEmploymentHistory');
     if (!wrap || !box) return;
@@ -200,12 +212,25 @@ async function loadEmploymentHistory() {
     if (id.length < 15) { clearEmploymentHistory(); return; }
 
     const excludeUserId = document.getElementById('fEditUserId')?.value || '';
+    // 记录本次请求对应的弹窗对象；切换新增/编辑/确认登记或换人后，旧响应必须丢弃。
+    const modalKey = `${document.getElementById('fEditUserId')?.value || ''}|${document.getElementById('fRegistrationId')?.value || ''}`;
+    const requestSeq = ++historyRequestSeq;
+    if (historyAbortController) historyAbortController.abort();
+    const controller = new AbortController();
+    historyAbortController = controller;
+
     wrap.style.display = '';
     box.className = 'alert alert-info py-2 mb-0 small';
     box.textContent = '正在查询历史任职记录…';
     try {
-        const resp = await fetch(`?handler=EmploymentHistory&idNumber=${encodeURIComponent(id)}&excludeUserId=${encodeURIComponent(excludeUserId)}`);
+        const resp = await fetch(`?handler=EmploymentHistory&idNumber=${encodeURIComponent(id)}&excludeUserId=${encodeURIComponent(excludeUserId)}`, { signal: controller.signal });
         const data = await resp.json();
+        if (requestSeq !== historyRequestSeq || controller.signal.aborted) return;
+        const currentId = idEl.value.trim().toUpperCase();
+        const currentExclude = document.getElementById('fEditUserId')?.value || '';
+        const currentModalKey = `${document.getElementById('fEditUserId')?.value || ''}|${document.getElementById('fRegistrationId')?.value || ''}`;
+        if (currentId !== id || currentExclude !== excludeUserId || currentModalKey !== modalKey) return;
+
         if (!data.hasHistory) {
             box.className = 'alert alert-info py-2 mb-0 small';
             box.textContent = '未查到其他公司的历史任职记录。';
@@ -226,9 +251,16 @@ async function loadEmploymentHistory() {
             box.appendChild(row);
         });
     } catch (e) {
+        if (e.name === 'AbortError' || requestSeq !== historyRequestSeq || controller.signal.aborted) return;
+        const currentId = idEl.value.trim().toUpperCase();
+        const currentExclude = document.getElementById('fEditUserId')?.value || '';
+        const currentModalKey = `${document.getElementById('fEditUserId')?.value || ''}|${document.getElementById('fRegistrationId')?.value || ''}`;
+        if (currentId !== id || currentExclude !== excludeUserId || currentModalKey !== modalKey) return;
         wrap.style.display = '';
         box.className = 'alert alert-warning py-2 mb-0 small';
         box.textContent = '查询历史任职失败，请稍后重试。';
+    } finally {
+        if (historyAbortController === controller) historyAbortController = null;
     }
 }
 
