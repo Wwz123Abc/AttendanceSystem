@@ -366,7 +366,13 @@
                                     <tr>
                                         <td>@r.RealName</td>
                                         <td class="small">@r.Phone</td>
-                                        <td class="small">@r.IdNumber</td>
+                                        <td class="small">
+                                            @r.IdNumber
+                                            @if (!string.IsNullOrEmpty(r.EmploymentHistoryText))
+                                            {
+                                                <div class="text-warning small text-truncate" style="max-width:240px" title="@r.EmploymentHistoryText">历史任职：@r.EmploymentHistoryText</div>
+                                            }
+                                        </td>
                                         <td class="small">@(r.DeptName ?? "（旧版通用链接，未指定）")</td>
                                         <td class="small">@r.SubmittedAtText</td>
                                         <td>
@@ -510,13 +516,20 @@
                         </div>
                         <div class="col-md-6">
                             <label class="form-label">身份证号</label>
-                            <input asp-for="IdNumber" class="form-control" id="fIdNumber" maxlength="18"
-                                   pattern="^\d{17}[\dXx]$" title="请输入正确格式的身份证号（18 位）" />
+                            <div class="input-group">
+                                <input asp-for="IdNumber" class="form-control" id="fIdNumber" maxlength="18"
+                                       pattern="^\d{17}[\dXx]$" title="请输入正确格式的身份证号（18 位）" />
+                                <button type="button" class="btn btn-outline-secondary" id="fEmploymentHistoryBtn" title="按身份证号查询历史任职公司">查历史</button>
+                            </div>
+                            <div class="form-text">输入身份证号后可查询他在其他公司的历史任职记录。</div>
                         </div>
                         <div class="col-md-6">
                             <label class="form-label">合同公司</label>
                             <input asp-for="ContractCompany" class="form-control" id="fContractCompany" maxlength="100" placeholder="如：XX有限公司" />
                             <div class="form-text">员工实际签合同、发工资的公司主体（可能和所属部门的公司不是同一家）。</div>
+                        </div>
+                        <div class="col-md-12" id="fEmploymentHistoryWrap" style="display:none">
+                            <div class="alert alert-warning py-2 mb-0 small" id="fEmploymentHistory"></div>
                         </div>
                         <div class="col-md-6">
                             <label class="form-label">紧急联系人姓名</label>

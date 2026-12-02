@@ -3,6 +3,9 @@
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <!-- Nullable / ImplicitUsings / LangVersion 等通用设置在仓库根目录的 Directory.Build.props 里统一配置 -->
+    <!-- 本机 SDK 11 的 Razor SourceGenerator 对 net8 项目的旧语法会生成错误代码；
+         用传统 Razor 编译器保证 .cshtml 正常编译。 -->
+    <UseRazorSourceGenerator>false</UseRazorSourceGenerator>
     <RootNamespace>AttendanceSystem</RootNamespace>
     <AssemblyName>AttendanceSystem</AssemblyName>
     <!-- 嵌套的 AppBoxCore.EFCore、AttendanceSystem.Tests 都是独立项目，不应被本项目当成源码编译进来 -->

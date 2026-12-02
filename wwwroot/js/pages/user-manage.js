@@ -182,6 +182,60 @@ function setScopedDeptId(id) {
 }
 
 // 新增
+// ── 入职历史任职：新公司管理员/文员按身份证号查看旧公司的任职记录 ──
+function clearEmploymentHistory() {
+    const wrap = document.getElementById('fEmploymentHistoryWrap');
+    const box = document.getElementById('fEmploymentHistory');
+    if (!wrap || !box) return;
+    wrap.style.display = 'none';
+    box.textContent = '';
+}
+
+async function loadEmploymentHistory() {
+    const idEl = document.getElementById('fIdNumber');
+    const wrap = document.getElementById('fEmploymentHistoryWrap');
+    const box = document.getElementById('fEmploymentHistory');
+    if (!idEl || !wrap || !box) return;
+    const id = idEl.value.trim().toUpperCase();
+    if (id.length < 15) { clearEmploymentHistory(); return; }
+
+    const excludeUserId = document.getElementById('fEditUserId')?.value || '';
+    wrap.style.display = '';
+    box.className = 'alert alert-info py-2 mb-0 small';
+    box.textContent = '正在查询历史任职记录…';
+    try {
+        const resp = await fetch(`?handler=EmploymentHistory&idNumber=${encodeURIComponent(id)}&excludeUserId=${encodeURIComponent(excludeUserId)}`);
+        const data = await resp.json();
+        if (!data.hasHistory) {
+            box.className = 'alert alert-info py-2 mb-0 small';
+            box.textContent = '未查到其他公司的历史任职记录。';
+            return;
+        }
+        box.className = 'alert alert-warning py-2 mb-0 small';
+        box.textContent = '';
+        const title = document.createElement('div');
+        title.className = 'fw-semibold mb-1';
+        title.textContent = '历史任职记录（只显示任职信息，不含旧公司考勤和工资）';
+        box.appendChild(title);
+        (data.items || []).forEach(item => {
+            const row = document.createElement('div');
+            const company = item.companyName || '未知公司';
+            const dept = item.departmentName && item.departmentName !== company ? ` / ${item.departmentName}` : '';
+            const dates = `${item.hireDate || '日期未填'} ~ ${item.resignDate || (item.statusText === '在职' ? '至今' : '日期未填')}`;
+            row.textContent = `${company}${dept}｜${item.positionName || '岗位未填'}｜原工号 ${item.employeeNo || '-'}｜${dates}｜${item.statusText || ''}`;
+            box.appendChild(row);
+        });
+    } catch (e) {
+        wrap.style.display = '';
+        box.className = 'alert alert-warning py-2 mb-0 small';
+        box.textContent = '查询历史任职失败，请稍后重试。';
+    }
+}
+
+document.getElementById('fEmploymentHistoryBtn')?.addEventListener('click', loadEmploymentHistory);
+document.getElementById('fIdNumber')?.addEventListener('change', loadEmploymentHistory);
+document.getElementById('fIdNumber')?.addEventListener('blur', loadEmploymentHistory);
+
 function openAdd() {
     scopedDeptTouched = false;   // 重新打开弹窗，允许管理范围再次跟着部门/角色自动带默认值
     document.getElementById('userModalTitle').textContent = '新增员工';
@@ -193,6 +247,7 @@ function openAdd() {
     ['fEmployeeNo','fRealName','fPhone','fIdNumber','fContractCompany','fHireDate','fResignDate',
      'fHomeAddress','fEmergencyContactName','fEmergencyContactPhone']
         .forEach(id => document.getElementById(id).value = '');
+    clearEmploymentHistory();
     setPosition('');
     document.getElementById('fIdCardPhoto').value = '';
     document.getElementById('fIdCardPhotoPreviewWrap').style.display = 'none';   // 新建员工还没有照片，不显示预览
@@ -254,6 +309,8 @@ function openConfirm(data) {
     setPosition(data.position || '');   // 扫码登记选的岗位（选项跟登记页同一份）
     document.getElementById('fPhone').value      = data.phone;
     document.getElementById('fIdNumber').value   = data.idNumber;
+    clearEmploymentHistory();
+    loadEmploymentHistory();
     document.getElementById('fContractCompany').value = data.contractCompany || '';
     document.getElementById('fHireDate').value   = '';
     document.getElementById('fHomeAddress').value = data.homeAddress || '';
@@ -380,6 +437,8 @@ function openEdit(data) {
     document.getElementById('fDeptIdReq').style.display = 'none';
     document.getElementById('fSuperIdHint').textContent = '选定部门后会自动带出该部门的主管，也可以手动改选。';
     document.getElementById('fIdNumber').value   = data.idNumber || '';
+    clearEmploymentHistory();
+    loadEmploymentHistory();
     document.getElementById('fContractCompany').value = data.contractCompany || '';
     document.getElementById('fHireDate').value   = data.hireDate;
     document.getElementById('fResignDate').value = data.resignDate || '';

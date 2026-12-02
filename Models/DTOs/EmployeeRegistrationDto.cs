@@ -25,4 +25,7 @@ public class EmployeeRegistrationDto
 
     public DateTime SubmittedAt { get; set; }
     public string   SubmittedAtText => SubmittedAt.ToString("yyyy-MM-dd HH:mm");
+
+    /// <summary>待确认列表里展示的简短历史任职摘要；没有历史记录时为空。</summary>
+    public string EmploymentHistoryText { get; set; } = "";
 }

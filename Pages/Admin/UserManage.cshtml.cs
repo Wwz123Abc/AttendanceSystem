@@ -158,6 +158,7 @@ public class UserManageModel(
         await LoadUserDeviceIdsAsync();
         PendingRegistrations = await registrationService.GetPendingAsync(
             await deptScopeService.GetVisibleDeptIdsAsync(HttpContext.GetRequiredUser()));
+        await FillPendingEmploymentHistoryAsync(PendingRegistrations);
     }
 
     /// <summary>批量取当前这一页员工各自被指定推送到的设备 Id（编辑弹窗回填用）。</summary>
@@ -166,6 +167,136 @@ public class UserManageModel(
         var userIds = Users.Select(u => u.Id).ToList();
         UserDeviceIdsByUser = (await db.UserZKDevices.Where(m => userIds.Contains(m.UserId)).ToListAsync())
             .GroupBy(m => m.UserId).ToDictionary(g => g.Key, g => g.Select(m => m.ZKDeviceId).ToList());
+    }
+
+    /// <summary>
+    /// 新公司管理员/文员在新增员工、确认扫码登记时查询同一身份证号的历史任职记录。
+    /// 这是跨公司可见的明确例外，只返回任职公司和起止日期，不返回考勤、工资、手机号等明细。
+    /// </summary>
+    public async Task<JsonResult> OnGetEmploymentHistoryAsync(string? idNumber, int? excludeUserId)
+    {
+        var cu = HttpContext.GetRequiredUser();
+        if (cu.Role is not (UserRole.Admin or UserRole.Clerk))
+            return new JsonResult(new { error = "无权查询历史任职记录" }) { StatusCode = StatusCodes.Status403Forbidden };
+
+        var result = await QueryEmploymentHistoryAsync(idNumber, excludeUserId);
+        logger.LogInformation("入职历史查询：操作人 {OperatorId}，身份证 {MaskedId}，命中 {Count} 条",
+            cu.UserId, MaskIdNumber(idNumber), result.Items.Count);
+        return new JsonResult(result);
+    }
+
+    /// <summary>给"待确认的扫码登记"批量补历史任职摘要，避免每行单独查一次。</summary>
+    private async Task FillPendingEmploymentHistoryAsync(List<EmployeeRegistrationDto> registrations)
+    {
+        var ids = registrations
+            .Select(r => NormalizeIdNumber(r.IdNumber))
+            .Where(x => x.Length >= 15)
+            .Distinct().ToList();
+        if (ids.Count == 0) return;
+
+        var users = await db.Users.AsNoTracking()
+            .Where(u => u.IdNumber != null && ids.Contains(u.IdNumber))
+            .ToListAsync();
+        if (users.Count == 0) return;
+
+        var deptMap = await LoadDepartmentLookupAsync();
+        var byId = users.GroupBy(u => NormalizeIdNumber(u.IdNumber)).ToDictionary(g => g.Key, g => g.ToList());
+        foreach (var reg in registrations)
+        {
+            var id = NormalizeIdNumber(reg.IdNumber);
+            if (byId.TryGetValue(id, out var matched))
+                reg.EmploymentHistoryText = BuildEmploymentHistorySummary(BuildEmploymentHistoryItems(matched, deptMap));
+        }
+    }
+
+    private async Task<EmploymentHistoryResultDto> QueryEmploymentHistoryAsync(string? idNumber, int? excludeUserId)
+    {
+        var result = new EmploymentHistoryResultDto();
+        var id = NormalizeIdNumber(idNumber);
+        if (id.Length < 15) return result;
+
+        var users = await db.Users.AsNoTracking()
+            .Where(u => u.IdNumber == id && (!excludeUserId.HasValue || u.Id != excludeUserId.Value))
+            .OrderBy(u => u.HireDate).ThenBy(u => u.Id)
+            .ToListAsync();
+        if (users.Count == 0) return result;
+
+        var deptMap = await LoadDepartmentLookupAsync();
+        result.Items = BuildEmploymentHistoryItems(users, deptMap);
+        result.HasHistory = result.Items.Count > 0;
+        result.Summary = BuildEmploymentHistorySummary(result.Items);
+        return result;
+    }
+
+    private async Task<Dictionary<int, (int? ParentId, string Name)>> LoadDepartmentLookupAsync() =>
+        await db.Departments.AsNoTracking()
+            .Select(d => new { d.Id, d.ParentId, d.DeptName })
+            .ToDictionaryAsync(x => x.Id, x => (x.ParentId, x.DeptName));
+
+    private static List<EmploymentHistoryItemDto> BuildEmploymentHistoryItems(
+        IEnumerable<User> users, IReadOnlyDictionary<int, (int? ParentId, string Name)> deptMap)
+    {
+        return users.Select(u =>
+        {
+            var (company, department) = ResolveCompanyAndDepartment(u.DepartmentId, u.ContractCompany, deptMap);
+            return new EmploymentHistoryItemDto
+            {
+                CompanyName = company,
+                DepartmentName = department,
+                PositionName = u.Position ?? "",
+                EmployeeNo = u.EmployeeNo,
+                ContractCompany = u.ContractCompany ?? "",
+                HireDate = u.HireDate?.ToString("yyyy-MM-dd"),
+                // 已停用但没填离职日期的老数据，用停用当天作为结束日期；仍为空则显示“日期未填”，不能显示成“至今”。
+                ResignDate = u.ResignDate?.ToString("yyyy-MM-dd")
+                    ?? (u.IsActive ? null : u.DeactivatedAt?.ToString("yyyy-MM-dd")),
+                StatusText = u.IsBlacklisted ? "黑名单" : u.IsActive ? "在职" : "已停用",
+                IsActive = u.IsActive,
+                IsBlacklisted = u.IsBlacklisted
+            };
+        }).ToList();
+    }
+
+    private static (string Company, string Department) ResolveCompanyAndDepartment(
+        int? departmentId, string? contractCompany, IReadOnlyDictionary<int, (int? ParentId, string Name)> deptMap)
+    {
+        if (departmentId is null || !deptMap.ContainsKey(departmentId.Value))
+            return (string.IsNullOrWhiteSpace(contractCompany) ? "（原部门已删除）" : contractCompany.Trim(), "");
+
+        var path = new List<string>();
+        int? current = departmentId;
+        var visited = new HashSet<int>();
+        while (current is { } id && deptMap.TryGetValue(id, out var dept) && visited.Add(id))
+        {
+            path.Add(dept.Name);
+            current = dept.ParentId;
+        }
+        path.Reverse();
+        if (path.Count == 0)
+            return (string.IsNullOrWhiteSpace(contractCompany) ? "（原部门已删除）" : contractCompany.Trim(), "");
+
+        // 部门树：总公司 → 子公司 → 部门。公司取子公司这一层；部门取子公司以下路径。
+        var company = path.Count >= 2 ? path[1] : path[0];
+        var department = path.Count >= 3 ? string.Join(" / ", path.Skip(2)) : company;
+        return (company, department);
+    }
+
+    private static string BuildEmploymentHistorySummary(IEnumerable<EmploymentHistoryItemDto> items)
+    {
+        var list = items.Where(i => i.IsActive || i.IsBlacklisted || !string.IsNullOrWhiteSpace(i.CompanyName)).ToList();
+        if (list.Count == 0) return "";
+        var text = string.Join("；", list.Take(3).Select(i =>
+            $"{i.CompanyName}{(string.IsNullOrWhiteSpace(i.DepartmentName) || i.DepartmentName == i.CompanyName ? "" : " / " + i.DepartmentName)}" +
+            $"（{i.HireDate ?? "日期未填"} ~ {(i.ResignDate ?? (i.IsActive ? "至今" : "日期未填"))}，{i.StatusText}）"));
+        return list.Count > 3 ? text + $"；等 {list.Count} 条" : text;
+    }
+
+    private static string NormalizeIdNumber(string? idNumber) => (idNumber ?? "").Trim().ToUpperInvariant();
+
+    private static string MaskIdNumber(string? idNumber)
+    {
+        var id = NormalizeIdNumber(idNumber);
+        return id.Length <= 8 ? "***" : id[..3] + "********" + id[^4..];
     }
 
     /// <summary>生成"扫码登记"链接的二维码图片（PNG），供"待确认"标签页里展示/打印。deptId 不为空时
@@ -855,6 +986,7 @@ public class UserManageModel(
         await LoadUserDeviceIdsAsync();
         PendingRegistrations = await registrationService.GetPendingAsync(
             await deptScopeService.GetVisibleDeptIdsAsync(HttpContext.GetRequiredUser()));
+        await FillPendingEmploymentHistoryAsync(PendingRegistrations);
     }
 
     private async Task LoadTreeAsync()
