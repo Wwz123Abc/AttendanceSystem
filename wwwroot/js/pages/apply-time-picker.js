@@ -283,6 +283,9 @@
 
     function initElement(input) {
         if (!input || input.getAttribute('data-tp-ready') === '1') return false;
+        // 先把选择器样式挂到页面，再包输入框。否则页面刚打开时 tp-wrap 还没有 flex 样式，
+        // 按钮会先掉到输入框下面，等第一次点开选择器才变成一行，看起来像“按钮会变”。
+        buildPanel();
         input.setAttribute('data-tp-ready', '1');
         var wrap = document.createElement('div');
         wrap.className = 'tp-wrap';
