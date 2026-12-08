@@ -1,4 +1,4 @@
-using AttendanceSystem.Data;
+﻿using AttendanceSystem.Data;
 using AttendanceSystem.Middlewares;
 using AttendanceSystem.Models.Entities;
 using AttendanceSystem.Models.Enums;
@@ -168,5 +168,47 @@ public class ShiftRestAndPreviousNightTests : IDisposable
         Assert.False(await final.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == previousNight));
         Assert.True(await final.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == day && a.ShiftScheduleId == dayId));
         Assert.False(await final.AttendanceRecords.AnyAsync(r => r.UserId == uid && r.WorkDate == previousNight));
+    }
+
+    [Fact]
+    public async Task 取消前一日夜班后_员工记录里显示休息而不是未排班()
+    {
+        var (uid, _, _, nightId) = Seed();
+        var previousNight = DateOnly.FromDateTime(DateTime.Today).AddDays(-1);
+        using (var db = CreateContext())
+        {
+            db.ShiftAssignmentLogs.Add(new ShiftAssignmentLog
+            {
+                UserId = uid,
+                WorkDate = previousNight,
+                OldShiftScheduleId = nightId,
+                OldShiftName = "晚班",
+                NewShiftScheduleId = null,
+                Action = "取消（休息）",
+                Source = "排班管理（取消前一日夜班）",
+                CreatedAt = DateTime.Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using (var db = CreateContext())
+        {
+            var http = new DefaultHttpContext();
+            http.Items["CurrentUser"] = new CurrentUser { UserId = 999, Role = UserRole.Admin };
+            var page = new EmployeeRecordModel(db, new DeptScopeService(db), TimeProvider.System)
+            {
+                PageContext = new PageContext { HttpContext = http }
+            };
+            await page.OnGetAsync(null, uid, previousNight, previousNight);
+
+            var rest = page.Shifts.Single(s => s.Date == previousNight);
+            Assert.Equal("休息", rest.ShiftName);
+            Assert.False(rest.Missing);
+            Assert.True(rest.IsRest);
+
+            var unscheduled = page.Shifts.Single(s => s.Date == previousNight.AddDays(2));
+            Assert.Null(unscheduled.ShiftName);
+            Assert.True(unscheduled.Missing);
+        }
     }
 }

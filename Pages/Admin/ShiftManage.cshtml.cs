@@ -693,6 +693,7 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
                 : 0;
 
             SuccessMessage = $"排班成功：{count} 条记录"
+                + (previousNightAssignments.Count > 0 ? $"；已取消 {previousNightAssignments.Count} 条前一日夜班，按休息显示" : "")
                 + (skipped > 0 ? $"；已跳过 {skipped} 条（员工未入职）" : "")
                 + (recalcedHours > 0 ? $"；有 {recalcedHours} 个人天已打卡的记录，正班工时已按新班次重算" : "")
                 + (reconciled > 0 ? $"；有 {reconciled} 个人天的加班时长和班次重叠，已按班次扣除重叠部分" : "")

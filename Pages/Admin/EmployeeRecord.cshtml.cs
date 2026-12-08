@@ -113,6 +113,20 @@ public class EmployeeRecordModel(AttendanceDbContext db, IDeptScopeService deptS
                 .Select(a => new { a.WorkDate, a.ShiftSchedule }).ToListAsync())
             .ToDictionary(a => a.WorkDate, a => a.ShiftSchedule);
 
+        // 排班被“取消（休息）”后没有 ShiftAssignment，单看排班表会显示成“未排班”。
+        // 取消前一日夜班和批量设为休息都会写 ShiftAssignmentLog；以每个日期最后一条变更记录为准，
+        // 最后一次是“取消（休息）”的日期按“休息”显示，不再标红成未排班。
+        var scheduleLogs = await db.ShiftAssignmentLogs
+            .Where(l => l.UserId == uid && l.WorkDate >= shiftFrom && l.WorkDate <= shiftTo)
+            .OrderBy(l => l.CreatedAt).ThenBy(l => l.Id)
+            .Select(l => new { l.WorkDate, l.Action, l.NewShiftScheduleId })
+            .ToListAsync();
+        var canceledRestDates = scheduleLogs
+            .GroupBy(l => l.WorkDate)
+            .Where(g => g.Last().NewShiftScheduleId is null && g.Last().Action.Contains("取消"))
+            .Select(g => g.Key)
+            .ToHashSet();
+
         var records = await db.AttendanceRecords.Where(r => r.UserId == uid && r.WorkDate >= Start && r.WorkDate <= End)
             .OrderBy(r => r.WorkDate).ToListAsync();
         var recordDays = records.Where(r => r.ClockInTime != null).Select(r => r.WorkDate).ToHashSet();
@@ -122,18 +136,20 @@ public class EmployeeRecordModel(AttendanceDbContext db, IDeptScopeService deptS
         for (var d = shiftFrom; d <= shiftTo; d = d.AddDays(1))
         {
             assigns.TryGetValue(d, out var s);
-            var missing = needsShift && s is null && (hireDay is null || d >= hireDay);   // 免考勤/已停用的人不需要排班，不标红
-            Shifts.Add(new ShiftDay(d, s?.ShiftName, s is null ? null : $"{s.WorkStartTime:HH\\:mm}–{s.WorkEndTime:HH\\:mm}",
-                s is not null && AttendanceService.IsShiftWeeklyRestDay(d, s), s?.IsCrossDay ?? false, missing, recordDays.Contains(d)));
+            var canceledRest = s is null && canceledRestDates.Contains(d);
+            var missing = needsShift && s is null && !canceledRest && (hireDay is null || d >= hireDay);   // 免考勤/已停用的人不需要排班，不标红
+            Shifts.Add(new ShiftDay(d, s?.ShiftName ?? (canceledRest ? "休息" : null), s is null ? null : $"{s.WorkStartTime:HH\\:mm}–{s.WorkEndTime:HH\\:mm}",
+                (s is not null && AttendanceService.IsShiftWeeklyRestDay(d, s)) || canceledRest, s?.IsCrossDay ?? false, missing, recordDays.Contains(d)));
         }
 
         // ── 考勤记录 ──
         foreach (var r in records)
         {
             assigns.TryGetValue(r.WorkDate, out var s);
-            Records.Add(new Rec(r.WorkDate, s?.ShiftName, r.ClockInTime, r.ClockOutTime, r.ActualWorkHours, r.OvertimeHours, r.LeaveHours,
+            var canceledRest = s is null && canceledRestDates.Contains(r.WorkDate);
+            Records.Add(new Rec(r.WorkDate, s?.ShiftName ?? (canceledRest ? "休息" : null), r.ClockInTime, r.ClockOutTime, r.ActualWorkHours, r.OvertimeHours, r.LeaveHours,
                 StatusText(r.AttendanceStatus), r.LateMinutes, r.MidCheckResults,
-                string.Join("；", new[] { r.ApprovalNote, r.Remark }.Where(x => !string.IsNullOrWhiteSpace(x))), s is null && r.ClockInTime != null));
+                string.Join("；", new[] { r.ApprovalNote, r.Remark }.Where(x => !string.IsNullOrWhiteSpace(x))), s is null && !canceledRest && r.ClockInTime != null));
         }
         TotalWork = records.Sum(r => r.ActualWorkHours);
         TotalOvertime = records.Sum(r => r.OvertimeHours);
