@@ -454,6 +454,22 @@ public partial class AttendanceService
         var hourlyStartsForGuard = await LoadHourlyGroupStartsAsync();
         var shiftLog = new ShiftAssignmentLogService(db);   // 转班回写也留痕（2026-11-11）
 
+        // 夜班转白班：和文员批量排班同一规则，把开始日期前一天的夜班自动改为“过渡班”。
+        // 过渡班不要求正常上班，但员工打卡会按真实打卡保留记录。
+        bool IsNight(ShiftSchedule? s) => s is { IsCrossDay: true } && s.WorkStartTime.Hour >= 17;
+        if (targetShiftForGuard is not null && !IsNight(targetShiftForGuard) && start > DateOnly.MinValue)
+        {
+            var transitionDate = start.AddDays(-1);
+            if (existing.TryGetValue(transitionDate, out var previousNight) && IsNight(previousNight.ShiftSchedule))
+            {
+                shiftLog.Add(approval.ApplicantUserId, transitionDate,
+                    previousNight.ShiftScheduleId, previousNight.ShiftSchedule?.ShiftName,
+                    null, null, "过渡班", "转班审批（夜转白过渡）", null, "转班审批", approval.RequestNo);
+                db.ShiftAssignments.Remove(previousNight);
+                existing.Remove(transitionDate);
+            }
+        }
+
         // "这一天转班后最终会生效的班次"：区间内、且没被请假/出差/入职前跳过的日子 → 目标班次；
         // 被跳过的那天保持原班次（它压根不会改）；区间外就看库里现有排班。
         bool WillChangeOn(DateOnly day) => day >= start && day <= end
