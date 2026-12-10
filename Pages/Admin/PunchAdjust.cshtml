@@ -36,7 +36,7 @@
                     </div>
                     <div class="mb-3">
                         <label class="form-label">考勤日期 <span class="text-danger">*</span></label>
-                        <input type="text" name="WorkDate" id="fPunchDate" value="@(ModelState["WorkDate"]?.AttemptedValue ?? Model.WorkDate.ToString("yyyy-MM-dd"))"
+                        <input type="text" name="WorkDate" id="fPunchDate" value="@(Model.WorkDateText ?? Model.WorkDate.ToString("yyyy-MM-dd"))"
                                data-dt="date" inputmode="numeric" maxlength="10" placeholder="2026-11-23" autocomplete="off" class="form-control" readonly required />
                         <div class="form-text">点右侧「选日期」选择考勤日，不用手动输入。对应"考勤记录"所属的那一天（夜班取上班当天的日期，不是下班那天）。</div>
                     </div>

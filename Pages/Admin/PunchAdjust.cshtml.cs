@@ -1,4 +1,4 @@
-﻿using System.Security.Claims;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
@@ -24,7 +24,8 @@ namespace AttendanceSystem.Pages.Admin;
 public class PunchAdjustModel(IAttendanceService attendanceService, IDeptScopeService deptScopeService, IAttendanceDisputeService disputeService, AttendanceDbContext db, ILogger<PunchAdjustModel> logger) : PageModel
 {
     [BindProperty] public int      UserId       { get; set; }
-    [BindProperty] public DateOnly WorkDate     { get; set; } = DateOnly.FromDateTime(DateTime.Today);
+    [BindProperty(Name = "WorkDate")] public string? WorkDateText { get; set; }   // 页面日期文本，自己解析，避免 DateOnly 模型绑定在部分浏览器/格式下失败
+    public DateOnly WorkDate { get; set; } = DateOnly.FromDateTime(DateTime.Today);
     [BindProperty] public int      PunchTypeValue { get; set; } = (int)PunchType.ClockIn;   // 补哪种卡：1 上班 / 2 下班 / 3 午间
     [BindProperty] public string?  PunchTimeText  { get; set; }   // 只填钟点，如 20:05；日期用上面的"考勤日期"
     [BindProperty] public bool     NextDay        { get; set; }   // 勾了 = 这个钟点在考勤日的第二天（夜班下班、过了零点的午间卡）
@@ -41,19 +42,23 @@ public class PunchAdjustModel(IAttendanceService attendanceService, IDeptScopeSe
         int? RevertLogId = null, string? RevertHint = null);
     public List<LogEntry> RecentLog { get; set; } = [];
 
-    public async Task OnGetAsync() => await LoadRecentLogAsync();
+    public async Task OnGetAsync()
+    {
+        WorkDateText ??= WorkDate.ToString("yyyy-MM-dd");
+        await LoadRecentLogAsync();
+    }
 
     public async Task<IActionResult> OnPostAdjustAsync()
     {
-        // WorkDate 是不可为空的 DateOnly，日期框提交空值时模型绑定对非空值类型会静默失败——只在
-        // ModelState 里记一条错误，属性本身还是保持字段初始值（今天）。不检查的话，管理员把日期
-        // 清空提交，会被无声当成"就是要补今天的卡"处理，而不是提示"请选择日期"。
-        if (ModelState.GetFieldValidationState(nameof(WorkDate)) != ModelValidationState.Valid)
+        // 日期文本框由服务端统一解析：兼容 2026-11-30、20261130、11/30/2026 等写法，
+        // 不再依赖 DateOnly 的默认模型绑定（部分浏览器/格式下会绑定失败，导致一直提示“请选择正确的日期”）。
+        if (!DateTimeTextParser.TryParseDate(WorkDateText, out var workDate))
         {
             ErrorMessage = "请选择正确的日期";
             await LoadRecentLogAsync();
             return Page();
         }
+        WorkDate = workDate;
 
         try
         {
@@ -175,17 +180,20 @@ public class PunchAdjustModel(IAttendanceService attendanceService, IDeptScopeSe
     };
 
     /// <summary>查询某员工某天当前的打卡记录（AJAX）：补卡前先看看现状，避免误覆盖。</summary>
-    public async Task<JsonResult> OnGetRecordAsync(int userId, DateOnly workDate)
+    public async Task<JsonResult> OnGetRecordAsync(int userId, string? workDate)
     {
+        if (!DateTimeTextParser.TryParseDate(workDate, out var workDateValue))
+            return new JsonResult(new { exists = false });
+        var workDateForQuery = workDateValue;
         var targetDeptId = await db.Users.Where(u => u.Id == userId).Select(u => (int?)u.DepartmentId).FirstOrDefaultAsync();
         if (!await deptScopeService.CanAccessDeptAsync(HttpContext.GetRequiredUser(), targetDeptId))
             return new JsonResult(new { exists = false });
 
-        var record = await db.AttendanceRecords.FirstOrDefaultAsync(r => r.UserId == userId && r.WorkDate == workDate);
+        var record = await db.AttendanceRecords.FirstOrDefaultAsync(r => r.UserId == userId && r.WorkDate == workDateForQuery);
         // 班次、午间窗口、这天前后的所有原始打卡：补卡前先看清，免得把午间那次卡当成上班/下班补
-        var shift = await db.ShiftAssignments.Where(a => a.UserId == userId && a.WorkDate == workDate)
+        var shift = await db.ShiftAssignments.Where(a => a.UserId == userId && a.WorkDate == workDateForQuery)
             .Select(a => a.ShiftSchedule).FirstOrDefaultAsync();
-        var from = workDate.ToDateTime(TimeOnly.MinValue);
+        var from = workDateForQuery.ToDateTime(TimeOnly.MinValue);
         // 只列这个考勤日的打卡：白班就是当天；夜班（跨天班次）再加上第二天中午之前（下班卡在那儿），别的日子的打卡不混进来
         var to = shift is { IsCrossDay: true } ? from.AddDays(1).AddHours(12) : from.AddDays(1);
         var punches = (await db.AttendancePunches
@@ -193,7 +201,7 @@ public class PunchAdjustModel(IAttendanceService attendanceService, IDeptScopeSe
                 .OrderBy(p => p.PunchTime).Select(p => new { p.PunchTime, p.PunchType, p.DeviceInfo }).ToListAsync())
             .Select(p => new
             {
-                nextDay = DateOnly.FromDateTime(p.PunchTime) > workDate,
+                nextDay = DateOnly.FromDateTime(p.PunchTime) > workDateForQuery,
                 time = p.PunchTime.ToString("HH:mm"),
                 type = PunchReplenishmentRules.TypeText(p.PunchType),
                 source = PunchSourceText(p.DeviceInfo).TrimStart('·')
