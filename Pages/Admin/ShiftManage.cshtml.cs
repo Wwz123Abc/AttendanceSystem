@@ -83,6 +83,7 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
     [BindProperty] public List<int> AssignUserIds { get; set; } = [];  // 勾选的员工（可跨组）
     [BindProperty] public bool      AssignAll     { get; set; }        // 是否所选组全部成员
     [BindProperty] public bool      AllowOverwritePast { get; set; }   // 是否允许覆盖"今天之前"已有的排班（默认不允许）
+    [BindProperty] public bool      ForceSameDay { get; set; }         // 当天已有旧班次打卡时，管理员二次确认后强制覆盖
     public const int RestShiftId = -1;   // 批量排班选择"休息（取消当天排班）"
 
     /// <summary>对账加班的人天上限：排班保存后同步对账已批准加班单，人 × 天太多会拖慢请求，超过就不自动对账。</summary>
@@ -554,8 +555,8 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
             // 当天转班：白班→夜班要检查今天有没有白班打卡；夜班→白班要检查前一天夜班有没有打卡。
             // 已经打过卡时不自动改，避免把当天的打卡和班次拆开。
             var sameDayConflict = await FindSameDayShiftConflictAsync(start, shift, userIds);
-            if (sameDayConflict is not null)
-                throw new Exception(sameDayConflict);
+            if (sameDayConflict is not null && !ForceSameDay)
+                throw new Exception(sameDayConflict.Message);
 
             // 计时工口径（2026-11-03 第 18 条）：夜班员工次日不得排白班。
             // 先把区间前后各一天已有的排班一次性查出来，再把"本批要排的这个班次"当作这两天实际生效的班次，
@@ -652,7 +653,8 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
             if (count == 0)
                 throw new Exception("所选员工均未办理入职（入职日期未设置或晚于排班日期），未生成任何排班");
 
-            // 勾选了"同时取消开始日期前一天的夜班"：这里才真正删除，前面的校验都通过后才动数据。
+
+            // 夜转白：自动把开始日期前一天的夜班改为过渡班，前面的校验都通过后才动数据。
             if (previousNightAssignments.Count > 0)
             {
                 var prevDate = previousNightAssignments[0].WorkDate;
@@ -673,6 +675,10 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
                         db.AttendanceRecords.Remove(rec);
                 }
             }
+
+            // 当天转班二次确认后才覆盖原班次和原始打卡；放在所有校验之后，失败时不会留下改了一半的打卡。
+            if (sameDayConflict is not null)
+                await ClearSameDayConflictDataAsync(start, shift, sameDayConflict.UserIds);
 
             await db.SaveChangesAsync();
             if (previousNightAssignments.Count > 0)
@@ -732,13 +738,16 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
     public static bool IsNightShift(ShiftSchedule? shift) =>
         shift is { IsCrossDay: true } && shift.WorkStartTime.Hour >= 17;
 
+    /// <summary>当天转班的打卡冲突：一次返回冲突人和提示文案，供页面弹二次确认。</summary>
+    private sealed record SameDayConflict(List<int> UserIds, string Message);
+
     /// <summary>
     /// 当天转班的打卡冲突检查：
-    /// 白班转夜班——今天已经打过白班卡的不直接改；
-    /// 夜班转白班——前一天夜班已经打过卡的不直接改。
+    /// 白班转夜班——今天已经打过白班卡的要二次确认；
+    /// 夜班转白班——前一天夜班已经打过卡的要二次确认。
     /// 只检查开始日期就是今天的操作；提前修改未来排班不做这个拦截。
     /// </summary>
-    private async Task<string?> FindSameDayShiftConflictAsync(DateOnly start, ShiftSchedule targetShift, List<int> userIds)
+    private async Task<SameDayConflict?> FindSameDayShiftConflictAsync(DateOnly start, ShiftSchedule targetShift, List<int> userIds)
     {
         var today = DateOnly.FromDateTime(DateTime.Today);
         if (start != today || userIds.Count == 0) return null;
@@ -788,9 +797,101 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
         var names = await db.Users.Where(u => conflictUserIds.Contains(u.Id))
             .OrderBy(u => u.EmployeeNo).Select(u => u.RealName).ToListAsync();
         var display = names.Count <= 5 ? string.Join("、", names) : $"{names.Count} 人";
-        return targetIsNight
-            ? $"当天转班被阻止：{display} 今天已经有白班打卡。请先核对当天考勤，或等打卡处理后再改成夜班。"
-            : $"当天转班被阻止：{display} 前一天夜班已经有打卡/考勤记录。请先核对夜班记录，再改成白班。";
+        var message = targetIsNight
+            ? $"当天转班被阻止：{display} 今天已经有白班打卡。确认后会覆盖原来的班次和打卡记录。"
+            : $"当天转班被阻止：{display} 前一天夜班已经有打卡/考勤记录。确认后会覆盖原来的夜班排班和打卡记录。";
+        return new SameDayConflict(conflictUserIds.Distinct().ToList(), message);
+    }
+
+    /// <summary>
+    /// 管理员二次确认后，覆盖冲突人员的原班次和原始打卡：
+    /// 白转夜清掉今天原白班的打卡/工时；夜转白清掉前一天夜班的打卡/记录。
+    /// 只改内存跟踪对象，最后随排班一起 SaveChanges，避免中途失败留下半截数据。
+    /// </summary>
+    private async Task ClearSameDayConflictDataAsync(DateOnly start, ShiftSchedule targetShift, List<int> conflictUserIds)
+    {
+        if (conflictUserIds.Count == 0) return;
+        var targetIsNight = IsNightShift(targetShift);
+        var ids = conflictUserIds.Distinct().ToList();
+
+        if (targetIsNight)
+        {
+            var dayFrom = start.ToDateTime(TimeOnly.MinValue);
+            var dayTo = start.AddDays(1).ToDateTime(TimeOnly.MinValue);
+            var punches = await db.AttendancePunches
+                .Where(p => ids.Contains(p.UserId) && p.PunchTime >= dayFrom && p.PunchTime < dayTo)
+                .ToListAsync();
+            if (punches.Count > 0) db.AttendancePunches.RemoveRange(punches);
+
+            var records = await db.AttendanceRecords
+                .Where(r => ids.Contains(r.UserId) && r.WorkDate == start)
+                .ToListAsync();
+            foreach (var rec in records)
+            {
+                rec.ClockInTime = null;
+                rec.ClockOutTime = null;
+                rec.MidCheckResults = null;
+                rec.LateMinutes = 0;
+                rec.EarlyLeaveMinutes = 0;
+                rec.ActualWorkHours = 0;
+                rec.AttendanceStatus = AttendanceStatus.Normal;
+                rec.UpdatedAt = DateTime.Now;
+                if (IsSafeToDeleteEmptyRecord(rec) && db.AttendanceRecords.Local.Contains(rec))
+                    db.AttendanceRecords.Remove(rec);
+            }
+        }
+        else
+        {
+            var previousDay = start.AddDays(-1);
+            var punchFrom = previousDay.ToDateTime(new TimeOnly(12, 0));
+            var punchTo = start.AddDays(1).ToDateTime(TimeOnly.MinValue);
+            var punches = await db.AttendancePunches
+                .Where(p => ids.Contains(p.UserId) && p.PunchTime >= punchFrom && p.PunchTime < punchTo)
+                .ToListAsync();
+            if (punches.Count > 0) db.AttendancePunches.RemoveRange(punches);
+
+            var records = await db.AttendanceRecords
+                .Where(r => ids.Contains(r.UserId) && r.WorkDate == previousDay)
+                .ToListAsync();
+            foreach (var rec in records)
+            {
+                rec.ClockInTime = null;
+                rec.ClockOutTime = null;
+                rec.MidCheckResults = null;
+                rec.LateMinutes = 0;
+                rec.EarlyLeaveMinutes = 0;
+                rec.ActualWorkHours = 0;
+                rec.AttendanceStatus = AttendanceStatus.Normal;
+                rec.UpdatedAt = DateTime.Now;
+                if (IsSafeToDeleteEmptyRecord(rec) && db.AttendanceRecords.Local.Contains(rec))
+                    db.AttendanceRecords.Remove(rec);
+            }
+        }
+    }
+
+    /// <summary>排班页的当天打卡冲突预检查，供前端弹二次确认；不写库。</summary>
+    public async Task<JsonResult> OnPostAssignConflictAsync(
+        int assignShiftId, string? assignStart, List<int>? assignUserIds, bool assignAll, List<int>? groupIds)
+    {
+        if (assignShiftId <= 0 || !DateOnly.TryParse(assignStart, out var start))
+            return new JsonResult(new { hasConflict = false, message = "" });
+        var shift = await db.ShiftSchedules.FirstOrDefaultAsync(s => s.Id == assignShiftId);
+        if (shift is null) return new JsonResult(new { hasConflict = false, message = "" });
+
+        List<int> userIds;
+        if (assignAll)
+        {
+            var gids = (groupIds ?? []).Where(x => x > 0).ToList();
+            userIds = gids.Count == 0
+                ? []
+                : await db.Users.NeedingAttendance()
+                    .Where(u => u.IsActive && u.AttendanceGroupId != null && gids.Contains(u.AttendanceGroupId.Value))
+                    .Select(u => u.Id).ToListAsync();
+        }
+        else userIds = (assignUserIds ?? []).Distinct().ToList();
+
+        var conflict = await FindSameDayShiftConflictAsync(start, shift, userIds);
+        return new JsonResult(new { hasConflict = conflict is not null, message = conflict?.Message ?? "" });
     }
 
     /// <summary>休息/取消排班时，能不能安全删掉这天考勤记录：没有任何打卡、没有请假/加班、没有审批补卡备注。</summary>

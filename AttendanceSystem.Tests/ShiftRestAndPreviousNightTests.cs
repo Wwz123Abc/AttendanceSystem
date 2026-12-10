@@ -307,4 +307,81 @@ public class ShiftRestAndPreviousNightTests : IDisposable
         using var final = CreateContext();
         Assert.True(await final.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == today && a.ShiftScheduleId == nightId));
     }
+
+    [Fact]
+    public async Task 当天已有白班打卡_二次确认后覆盖原班次和打卡()
+    {
+        var (uid, _, dayId, nightId) = Seed();
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        using (var db = CreateContext())
+        {
+            db.ShiftAssignments.Add(new ShiftAssignment { UserId = uid, WorkDate = today, ShiftScheduleId = dayId, CreatedAt = DateTime.Now });
+            db.AttendanceRecords.Add(new AttendanceRecord
+            {
+                UserId = uid, WorkDate = today, ClockInTime = today.ToDateTime(new TimeOnly(8, 30)), AttendanceStatus = AttendanceStatus.Normal
+            });
+            db.AttendancePunches.Add(new AttendancePunch
+            {
+                UserId = uid, PunchTime = today.ToDateTime(new TimeOnly(8, 30)), PunchType = PunchType.ClockIn, IsValid = true
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using (var db = CreateContext())
+        {
+            var page = PageFor(db, new CurrentUser { UserId = 999, Role = UserRole.Admin });
+            page.AssignShiftId = nightId;
+            page.AssignStart = today.ToString("yyyy-MM-dd");
+            page.AssignEnd = today.ToString("yyyy-MM-dd");
+            page.AssignUserIds = [uid];
+            page.ForceSameDay = true;
+            await page.OnPostAssignAsync();
+            Assert.True(string.IsNullOrEmpty(page.ErrorMessage), page.ErrorMessage);
+        }
+
+        using var final = CreateContext();
+        Assert.True(await final.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == today && a.ShiftScheduleId == nightId));
+        Assert.False(await final.AttendancePunches.AnyAsync(p => p.UserId == uid && p.PunchTime >= today.ToDateTime(TimeOnly.MinValue) && p.PunchTime < today.AddDays(1).ToDateTime(TimeOnly.MinValue)));
+        Assert.False(await final.AttendanceRecords.AnyAsync(r => r.UserId == uid && r.WorkDate == today && (r.ClockInTime != null || r.ClockOutTime != null)));
+    }
+
+    [Fact]
+    public async Task 当天前夜已打卡_二次确认后覆盖夜班和打卡()
+    {
+        var (uid, _, dayId, nightId) = Seed();
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var prev = today.AddDays(-1);
+        using (var db = CreateContext())
+        {
+            db.ShiftAssignments.Add(new ShiftAssignment { UserId = uid, WorkDate = prev, ShiftScheduleId = nightId, CreatedAt = DateTime.Now });
+            db.AttendanceRecords.Add(new AttendanceRecord
+            {
+                UserId = uid, WorkDate = prev, ClockInTime = prev.ToDateTime(new TimeOnly(20, 30)), AttendanceStatus = AttendanceStatus.Normal
+            });
+            db.AttendancePunches.Add(new AttendancePunch
+            {
+                UserId = uid, PunchTime = prev.ToDateTime(new TimeOnly(20, 30)), PunchType = PunchType.ClockIn, IsValid = true
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using (var db = CreateContext())
+        {
+            var page = PageFor(db, new CurrentUser { UserId = 999, Role = UserRole.Admin });
+            page.AssignShiftId = dayId;
+            page.AssignStart = today.ToString("yyyy-MM-dd");
+            page.AssignEnd = today.ToString("yyyy-MM-dd");
+            page.AssignUserIds = [uid];
+            page.ForceSameDay = true;
+            await page.OnPostAssignAsync();
+            Assert.True(string.IsNullOrEmpty(page.ErrorMessage), page.ErrorMessage);
+        }
+
+        using var final = CreateContext();
+        Assert.True(await final.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == today && a.ShiftScheduleId == dayId));
+        Assert.False(await final.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == prev));
+        Assert.False(await final.AttendancePunches.AnyAsync(p => p.UserId == uid && p.PunchTime >= prev.ToDateTime(new TimeOnly(12, 0)) && p.PunchTime < today.ToDateTime(new TimeOnly(12, 0))));
+        Assert.False(await final.AttendanceRecords.AnyAsync(r => r.UserId == uid && r.WorkDate == prev && (r.ClockInTime != null || r.ClockOutTime != null)));
+        Assert.True(await final.ShiftAssignmentLogs.AnyAsync(l => l.UserId == uid && l.WorkDate == prev && l.Action == "过渡班"));
+    }
 }

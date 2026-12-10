@@ -142,8 +142,9 @@
         <div class="card">
             <div class="card-header">批量排班（可跨组混排）</div>
             <div class="card-body">
-                <form method="post" asp-page-handler="Assign">
+                <form method="post" asp-page-handler="Assign" id="assignForm">
                     @Html.Raw(ctxGroupsHidden)
+                    <input type="hidden" asp-for="ForceSameDay" id="forceSameDay" value="false" />
                     <div class="mb-3">
                         <label class="form-label fw-semibold">选择班次</label>
                         <select asp-for="AssignShiftId" class="form-select">
@@ -409,6 +410,30 @@
 @section Scripts {
 <script>
 const FIRST_GROUP = @(Model.SelectedGroupIds.FirstOrDefault());
+(function () {
+    const form = document.getElementById('assignForm');
+    if (!form) return;
+    form.addEventListener('submit', async function (e) {
+        if (form.dataset.forced === '1') return;
+        e.preventDefault();
+        try {
+            const fd = new FormData(form);
+            const resp = await fetch(location.pathname + '?handler=AssignConflict', {
+                method: 'POST', body: fd, credentials: 'same-origin'
+            });
+            const data = await resp.json();
+            if (data.hasConflict) {
+                if (!confirm(data.message + '\n\n确认要覆盖原来的班次和打卡记录吗？')) return;
+                document.getElementById('forceSameDay').value = 'true';
+            }
+            form.dataset.forced = '1';
+            form.submit();
+        } catch (err) {
+            form.dataset.forced = '1';
+            form.submit();
+        }
+    });
+})();
 </script>
 <script src="~/js/pages/shift-manage.js" asp-append-version="true"></script>
 }
