@@ -126,6 +126,11 @@ public class EmployeeRecordModel(AttendanceDbContext db, IDeptScopeService deptS
             .Where(g => g.Last().NewShiftScheduleId is null && g.Last().Action.Contains("取消"))
             .Select(g => g.Key)
             .ToHashSet();
+        var transitionDates = scheduleLogs
+            .GroupBy(l => l.WorkDate)
+            .Where(g => g.Last().NewShiftScheduleId is null && g.Last().Action.Contains("过渡班"))
+            .Select(g => g.Key)
+            .ToHashSet();
 
         var records = await db.AttendanceRecords.Where(r => r.UserId == uid && r.WorkDate >= Start && r.WorkDate <= End)
             .OrderBy(r => r.WorkDate).ToListAsync();
@@ -136,9 +141,10 @@ public class EmployeeRecordModel(AttendanceDbContext db, IDeptScopeService deptS
         for (var d = shiftFrom; d <= shiftTo; d = d.AddDays(1))
         {
             assigns.TryGetValue(d, out var s);
-            var canceledRest = s is null && canceledRestDates.Contains(d);
-            var missing = needsShift && s is null && !canceledRest && (hireDay is null || d >= hireDay);   // 免考勤/已停用的人不需要排班，不标红
-            Shifts.Add(new ShiftDay(d, s?.ShiftName ?? (canceledRest ? "休息" : null), s is null ? null : $"{s.WorkStartTime:HH\\:mm}–{s.WorkEndTime:HH\\:mm}",
+            var transition = s is null && transitionDates.Contains(d);
+            var canceledRest = s is null && !transition && canceledRestDates.Contains(d);
+            var missing = needsShift && s is null && !canceledRest && !transition && (hireDay is null || d >= hireDay);   // 免考勤/已停用的人不需要排班，不标红
+            Shifts.Add(new ShiftDay(d, s?.ShiftName ?? (transition ? "过渡班" : canceledRest ? "休息" : null), s is null ? null : $"{s.WorkStartTime:HH\\:mm}–{s.WorkEndTime:HH\\:mm}",
                 (s is not null && AttendanceService.IsShiftWeeklyRestDay(d, s)) || canceledRest, s?.IsCrossDay ?? false, missing, recordDays.Contains(d)));
         }
 
@@ -146,10 +152,11 @@ public class EmployeeRecordModel(AttendanceDbContext db, IDeptScopeService deptS
         foreach (var r in records)
         {
             assigns.TryGetValue(r.WorkDate, out var s);
-            var canceledRest = s is null && canceledRestDates.Contains(r.WorkDate);
-            Records.Add(new Rec(r.WorkDate, s?.ShiftName ?? (canceledRest ? "休息" : null), r.ClockInTime, r.ClockOutTime, r.ActualWorkHours, r.OvertimeHours, r.LeaveHours,
+            var transition = s is null && transitionDates.Contains(r.WorkDate);
+            var canceledRest = s is null && !transition && canceledRestDates.Contains(r.WorkDate);
+            Records.Add(new Rec(r.WorkDate, s?.ShiftName ?? (transition ? "过渡班" : canceledRest ? "休息" : null), r.ClockInTime, r.ClockOutTime, r.ActualWorkHours, r.OvertimeHours, r.LeaveHours,
                 StatusText(r.AttendanceStatus), r.LateMinutes, r.MidCheckResults,
-                string.Join("；", new[] { r.ApprovalNote, r.Remark }.Where(x => !string.IsNullOrWhiteSpace(x))), s is null && !canceledRest && r.ClockInTime != null));
+                string.Join("；", new[] { r.ApprovalNote, r.Remark }.Where(x => !string.IsNullOrWhiteSpace(x))), s is null && !canceledRest && !transition && r.ClockInTime != null));
         }
         TotalWork = records.Sum(r => r.ActualWorkHours);
         TotalOvertime = records.Sum(r => r.OvertimeHours);

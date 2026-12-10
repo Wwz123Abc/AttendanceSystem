@@ -112,7 +112,6 @@ public class ShiftRestAndPreviousNightTests : IDisposable
             page.AssignStart = day.ToString("yyyy-MM-dd");
             page.AssignEnd = day.ToString("yyyy-MM-dd");
             page.AssignUserIds = [uid];
-            page.CancelPreviousNight = true;
             await page.OnPostAssignAsync();
             Assert.Contains("未生成任何排班", page.ErrorMessage);
         }
@@ -124,7 +123,7 @@ public class ShiftRestAndPreviousNightTests : IDisposable
     }
 
     [Fact]
-    public async Task 改白班时_前一天夜班未取消会提示_勾选后一起取消()
+    public async Task 夜转白时_自动把前一日夜班改为过渡班()
     {
         var (uid, _, dayId, nightId) = Seed();
         var day = Future(10);
@@ -144,23 +143,6 @@ public class ShiftRestAndPreviousNightTests : IDisposable
             page.AssignEnd = day.ToString("yyyy-MM-dd");
             page.AssignUserIds = [uid];
             await page.OnPostAssignAsync();
-            Assert.Contains("还有", page.ErrorMessage);
-        }
-        using (var check = CreateContext())
-        {
-            Assert.True(await check.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == previousNight));
-            Assert.False(await check.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == day));
-        }
-
-        using (var db = CreateContext())
-        {
-            var page = PageFor(db, new CurrentUser { UserId = 999, Role = UserRole.Admin });
-            page.AssignShiftId = dayId;
-            page.AssignStart = day.ToString("yyyy-MM-dd");
-            page.AssignEnd = day.ToString("yyyy-MM-dd");
-            page.AssignUserIds = [uid];
-            page.CancelPreviousNight = true;
-            await page.OnPostAssignAsync();
             Assert.True(string.IsNullOrEmpty(page.ErrorMessage), page.ErrorMessage);
         }
 
@@ -168,6 +150,37 @@ public class ShiftRestAndPreviousNightTests : IDisposable
         Assert.False(await final.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == previousNight));
         Assert.True(await final.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == day && a.ShiftScheduleId == dayId));
         Assert.False(await final.AttendanceRecords.AnyAsync(r => r.UserId == uid && r.WorkDate == previousNight));
+        Assert.True(await final.ShiftAssignmentLogs.AnyAsync(l => l.UserId == uid && l.WorkDate == previousNight && l.Action == "过渡班"));
+    }
+
+    [Fact]
+    public async Task 当天白班已打卡时_不能直接改成夜班()
+    {
+        var (uid, _, dayId, nightId) = Seed();
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        using (var db = CreateContext())
+        {
+            db.ShiftAssignments.Add(new ShiftAssignment { UserId = uid, WorkDate = today, ShiftScheduleId = dayId, CreatedAt = DateTime.Now });
+            db.AttendanceRecords.Add(new AttendanceRecord
+            {
+                UserId = uid, WorkDate = today, ClockInTime = today.ToDateTime(new TimeOnly(8, 30)), AttendanceStatus = AttendanceStatus.Normal
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using (var db = CreateContext())
+        {
+            var page = PageFor(db, new CurrentUser { UserId = 999, Role = UserRole.Admin });
+            page.AssignShiftId = nightId;
+            page.AssignStart = today.ToString("yyyy-MM-dd");
+            page.AssignEnd = today.ToString("yyyy-MM-dd");
+            page.AssignUserIds = [uid];
+            await page.OnPostAssignAsync();
+            Assert.Contains("当天转班被阻止", page.ErrorMessage);
+        }
+
+        using var final = CreateContext();
+        Assert.True(await final.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == today && a.ShiftScheduleId == dayId));
     }
 
     [Fact]
@@ -210,5 +223,88 @@ public class ShiftRestAndPreviousNightTests : IDisposable
             Assert.Null(unscheduled.ShiftName);
             Assert.True(unscheduled.Missing);
         }
+    }
+
+    [Fact]
+    public async Task 员工记录_取消的夜班显示为过渡班()
+    {
+        var (uid, _, _, nightId) = Seed();
+        var previousNight = DateOnly.FromDateTime(DateTime.Today).AddDays(-1);
+        using (var db = CreateContext())
+        {
+            db.ShiftAssignmentLogs.Add(new ShiftAssignmentLog
+            {
+                UserId = uid,
+                WorkDate = previousNight,
+                OldShiftScheduleId = nightId,
+                OldShiftName = "晚班",
+                NewShiftScheduleId = null,
+                Action = "过渡班",
+                Source = "排班管理（夜转白过渡）",
+                CreatedAt = DateTime.Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var db2 = CreateContext();
+        var http = new DefaultHttpContext();
+        http.Items["CurrentUser"] = new CurrentUser { UserId = 999, Role = UserRole.Admin };
+        var page = new EmployeeRecordModel(db2, new DeptScopeService(db2), TimeProvider.System)
+        {
+            PageContext = new PageContext { HttpContext = http }
+        };
+        await page.OnGetAsync(null, uid, previousNight, previousNight);
+        var row = page.Shifts.Single(s => s.Date == previousNight);
+        Assert.Equal("过渡班", row.ShiftName);
+        Assert.False(row.Missing);
+    }
+
+    [Fact]
+    public async Task 当天夜转白且前夜没打卡_直接改为白班()
+    {
+        var (uid, _, dayId, nightId) = Seed();
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        using (var db = CreateContext())
+        {
+            db.ShiftAssignments.Add(new ShiftAssignment { UserId = uid, WorkDate = today.AddDays(-1), ShiftScheduleId = nightId, CreatedAt = DateTime.Now });
+            await db.SaveChangesAsync();
+        }
+        using (var db = CreateContext())
+        {
+            var page = PageFor(db, new CurrentUser { UserId = 999, Role = UserRole.Admin });
+            page.AssignShiftId = dayId;
+            page.AssignStart = today.ToString("yyyy-MM-dd");
+            page.AssignEnd = today.ToString("yyyy-MM-dd");
+            page.AssignUserIds = [uid];
+            await page.OnPostAssignAsync();
+            Assert.True(string.IsNullOrEmpty(page.ErrorMessage), page.ErrorMessage);
+        }
+        using var final = CreateContext();
+        Assert.False(await final.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == today.AddDays(-1)));
+        Assert.True(await final.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == today && a.ShiftScheduleId == dayId));
+    }
+
+    [Fact]
+    public async Task 当天白转夜且今天没打白班卡_直接改为夜班()
+    {
+        var (uid, _, dayId, nightId) = Seed();
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        using (var db = CreateContext())
+        {
+            db.ShiftAssignments.Add(new ShiftAssignment { UserId = uid, WorkDate = today, ShiftScheduleId = dayId, CreatedAt = DateTime.Now });
+            await db.SaveChangesAsync();
+        }
+        using (var db = CreateContext())
+        {
+            var page = PageFor(db, new CurrentUser { UserId = 999, Role = UserRole.Admin });
+            page.AssignShiftId = nightId;
+            page.AssignStart = today.ToString("yyyy-MM-dd");
+            page.AssignEnd = today.ToString("yyyy-MM-dd");
+            page.AssignUserIds = [uid];
+            await page.OnPostAssignAsync();
+            Assert.True(string.IsNullOrEmpty(page.ErrorMessage), page.ErrorMessage);
+        }
+        using var final = CreateContext();
+        Assert.True(await final.ShiftAssignments.AnyAsync(a => a.UserId == uid && a.WorkDate == today && a.ShiftScheduleId == nightId));
     }
 }

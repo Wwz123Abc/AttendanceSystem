@@ -83,7 +83,6 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
     [BindProperty] public List<int> AssignUserIds { get; set; } = [];  // 勾选的员工（可跨组）
     [BindProperty] public bool      AssignAll     { get; set; }        // 是否所选组全部成员
     [BindProperty] public bool      AllowOverwritePast { get; set; }   // 是否允许覆盖"今天之前"已有的排班（默认不允许）
-    [BindProperty] public bool      CancelPreviousNight { get; set; }   // 排白班时，同时取消开始日期的前一天夜班
     public const int RestShiftId = -1;   // 批量排班选择"休息（取消当天排班）"
 
     /// <summary>对账加班的人天上限：排班保存后同步对账已批准加班单，人 × 天太多会拖慢请求，超过就不自动对账。</summary>
@@ -528,11 +527,13 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
             if (!await IsGroupInScopeAsync(cu, shift.AttendanceGroupId))
                 throw new Exception("无权使用该班次排班");
 
-            // 从夜班切白班：检查开始日期前一天是否还有夜班。
-            // 例如 6 号改白班，5 号晚上仍是夜班；不取消 5 号夜班，系统会继续要求员工 5 号晚上上班。
+            // 夜班转白班：自动把开始日期前一天的夜班改为“过渡班”。
+            // 过渡班没有正常排班要求，但允许员工当天打卡并保留原始记录。
+            // 白班转夜班不做任何取消，直接排班。
+            var targetIsNight = IsNightShift(shift);
             var previousNightAssignments = new List<ShiftAssignment>();
             var previousNightKeys = new HashSet<(int UserId, DateOnly WorkDate)>();
-            if (!shift.IsCrossDay && start > DateOnly.MinValue)
+            if (!targetIsNight && start > DateOnly.MinValue)
             {
                 var previousDay = start.AddDays(-1);
                 previousNightAssignments = (await db.ShiftAssignments.Include(a => a.ShiftSchedule)
@@ -540,26 +541,21 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
                         .ToListAsync())
                     .Where(a => IsNightShift(a.ShiftSchedule))
                     .ToList();
-                if (previousNightAssignments.Count > 0)
-                {
-                    if (!CancelPreviousNight)
-                    {
-                        var sampleNames = previousNightAssignments.Count <= 3
-                            ? string.Join("、", previousNightAssignments.Select(a =>
-                                db.Users.Where(u => u.Id == a.UserId).Select(u => u.RealName).FirstOrDefault() ?? $"UserId={a.UserId}"))
-                            : $"{previousNightAssignments.Count} 人";
-                        throw new Exception(
-                            $"{start:MM-dd} 的前一天 {previousDay:MM-dd} 还有夜班（{sampleNames}）。" +
-                            "如果前一天不上夜班，请勾选「同时取消开始日期前一天的夜班」后再提交。");
-                    }
-                    if (previousNightAssignments.Any(a => a.WorkDate < DateOnly.FromDateTime(DateTime.Today)) && !AllowOverwritePast)
-                        throw new Exception(
-                            $"{previousNightAssignments[0].WorkDate:MM-dd} 是今天之前的排班，取消前一日夜班属于修改历史排班；" +
-                            "请同时勾选「允许覆盖今天之前的排班」。");
-                }
+                if (start != DateOnly.FromDateTime(DateTime.Today)
+                    && previousNightAssignments.Any(a => a.WorkDate < DateOnly.FromDateTime(DateTime.Today))
+                    && !AllowOverwritePast)
+                    throw new Exception(
+                        $"{previousNightAssignments[0].WorkDate:MM-dd} 是今天之前的排班，夜转白需要把前一天改为过渡班；" +
+                        "请同时勾选「允许覆盖今天之前的排班」。");
             }
             foreach (var pn in previousNightAssignments)
                 previousNightKeys.Add((pn.UserId, pn.WorkDate));
+
+            // 当天转班：白班→夜班要检查今天有没有白班打卡；夜班→白班要检查前一天夜班有没有打卡。
+            // 已经打过卡时不自动改，避免把当天的打卡和班次拆开。
+            var sameDayConflict = await FindSameDayShiftConflictAsync(start, shift, userIds);
+            if (sameDayConflict is not null)
+                throw new Exception(sameDayConflict);
 
             // 计时工口径（2026-11-03 第 18 条）：夜班员工次日不得排白班。
             // 先把区间前后各一天已有的排班一次性查出来，再把"本批要排的这个班次"当作这两天实际生效的班次，
@@ -670,7 +666,7 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
                 foreach (var pn in previousNightAssignments)
                 {
                     shiftLog.Add(pn.UserId, pn.WorkDate, pn.ShiftScheduleId, pn.ShiftSchedule?.ShiftName,
-                        null, null, "取消（休息）", "排班管理（取消前一日夜班）", cu.UserId, cu.RealName);
+                        null, null, "过渡班", "排班管理（夜转白过渡）", cu.UserId, cu.RealName);
                     db.ShiftAssignments.Remove(pn);
                     var rec = prevRecords.FirstOrDefault(r => r.UserId == pn.UserId);
                     if (rec is not null && IsSafeToDeleteEmptyRecord(rec) && !prevPunchKeys.Contains((pn.UserId, pn.WorkDate)))
@@ -693,7 +689,7 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
                 : 0;
 
             SuccessMessage = $"排班成功：{count} 条记录"
-                + (previousNightAssignments.Count > 0 ? $"；已取消 {previousNightAssignments.Count} 条前一日夜班，按休息显示" : "")
+                + (previousNightAssignments.Count > 0 ? $"；已把 {previousNightAssignments.Count} 人前一日夜班转为过渡班" : "")
                 + (skipped > 0 ? $"；已跳过 {skipped} 条（员工未入职）" : "")
                 + (recalcedHours > 0 ? $"；有 {recalcedHours} 个人天已打卡的记录，正班工时已按新班次重算" : "")
                 + (reconciled > 0 ? $"；有 {reconciled} 个人天的加班时长和班次重叠，已按班次扣除重叠部分" : "")
@@ -735,6 +731,67 @@ public class ShiftManageModel(AttendanceDbContext db, IDeptScopeService deptScop
     /// <summary>前一天的班次是不是夜班：跨天且上班时间不早于 17:00。用于"6号改白班时提示取消5号夜班"。</summary>
     public static bool IsNightShift(ShiftSchedule? shift) =>
         shift is { IsCrossDay: true } && shift.WorkStartTime.Hour >= 17;
+
+    /// <summary>
+    /// 当天转班的打卡冲突检查：
+    /// 白班转夜班——今天已经打过白班卡的不直接改；
+    /// 夜班转白班——前一天夜班已经打过卡的不直接改。
+    /// 只检查开始日期就是今天的操作；提前修改未来排班不做这个拦截。
+    /// </summary>
+    private async Task<string?> FindSameDayShiftConflictAsync(DateOnly start, ShiftSchedule targetShift, List<int> userIds)
+    {
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        if (start != today || userIds.Count == 0) return null;
+
+        var targetIsNight = IsNightShift(targetShift);
+        var conflictUserIds = new List<int>();
+
+        if (targetIsNight)
+        {
+            // 白班转夜班：看今天原本的白班有没有打卡。
+            var currentShifts = await db.ShiftAssignments.Include(a => a.ShiftSchedule)
+                .Where(a => userIds.Contains(a.UserId) && a.WorkDate == today)
+                .ToListAsync();
+            foreach (var a in currentShifts)
+            {
+                if (a.ShiftSchedule is null || IsNightShift(a.ShiftSchedule) || a.ShiftScheduleId == targetShift.Id) continue;
+                var punched = await db.AttendancePunches.AnyAsync(p =>
+                    p.UserId == a.UserId && p.IsValid
+                    && p.PunchTime >= today.ToDateTime(TimeOnly.MinValue)
+                    && p.PunchTime < today.AddDays(1).ToDateTime(TimeOnly.MinValue));
+                var hasRecord = await db.AttendanceRecords.AnyAsync(r =>
+                    r.UserId == a.UserId && r.WorkDate == today && (r.ClockInTime != null || r.ClockOutTime != null));
+                if (punched || hasRecord) conflictUserIds.Add(a.UserId);
+            }
+        }
+        else
+        {
+            // 夜班转白班：看前一天夜班有没有已经工作的打卡/记录。
+            var previousDay = today.AddDays(-1);
+            var previousNights = (await db.ShiftAssignments.Include(a => a.ShiftSchedule)
+                    .Where(a => userIds.Contains(a.UserId) && a.WorkDate == previousDay).ToListAsync())
+                .Where(a => a.ShiftSchedule is not null && IsNightShift(a.ShiftSchedule))
+                .ToList();
+            foreach (var a in previousNights)
+            {
+                var punched = await db.AttendancePunches.AnyAsync(p =>
+                    p.UserId == a.UserId && p.IsValid
+                    && p.PunchTime >= previousDay.ToDateTime(new TimeOnly(12, 0))
+                    && p.PunchTime < today.AddDays(1).ToDateTime(TimeOnly.MinValue));
+                var hasRecord = await db.AttendanceRecords.AnyAsync(r =>
+                    r.UserId == a.UserId && r.WorkDate == previousDay && (r.ClockInTime != null || r.ClockOutTime != null));
+                if (punched || hasRecord) conflictUserIds.Add(a.UserId);
+            }
+        }
+
+        if (conflictUserIds.Count == 0) return null;
+        var names = await db.Users.Where(u => conflictUserIds.Contains(u.Id))
+            .OrderBy(u => u.EmployeeNo).Select(u => u.RealName).ToListAsync();
+        var display = names.Count <= 5 ? string.Join("、", names) : $"{names.Count} 人";
+        return targetIsNight
+            ? $"当天转班被阻止：{display} 今天已经有白班打卡。请先核对当天考勤，或等打卡处理后再改成夜班。"
+            : $"当天转班被阻止：{display} 前一天夜班已经有打卡/考勤记录。请先核对夜班记录，再改成白班。";
+    }
 
     /// <summary>休息/取消排班时，能不能安全删掉这天考勤记录：没有任何打卡、没有请假/加班、没有审批补卡备注。</summary>
     private static bool IsSafeToDeleteEmptyRecord(AttendanceRecord r) =>

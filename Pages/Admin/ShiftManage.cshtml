@@ -34,6 +34,12 @@
         <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
     </div>
 }
+@if (Model.ErrorMessage?.Contains("当天转班被阻止") == true)
+{
+    <script>
+        alert(@Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.ErrorMessage)));
+    </script>
+}
 
 <!-- 考勤组多选 -->
 <div class="card mb-3">
@@ -165,10 +171,8 @@
                         <label class="form-check-label" for="allowOverwritePast">允许覆盖"今天之前"已经排过的班次</label>
                         <div class="form-text">默认不勾：今天之前已有排班的日期会跳过，避免历史工时被按新班次重新解释；只补排没排过班的日期。</div>
                     </div>
-                    <div class="form-check mb-3">
-                        <input asp-for="CancelPreviousNight" class="form-check-input" type="checkbox" id="cancelPreviousNight" />
-                        <label class="form-check-label fw-semibold" for="cancelPreviousNight">同时取消开始日期前一天的夜班</label>
-                        <div class="form-text">例如 6 号开始改白班，5 号晚上原本是夜班：勾选后会把 5 号夜班改为休息，避免系统仍要求 5 号晚上上班。只有开始日期前一天是夜班时才会生效。</div>
+                    <div class="form-text mb-3">
+                        夜班转白班时，系统会自动把开始日期前一天的夜班改为“过渡班”，允许员工照常打卡并保留记录；白班转夜班不会影响前一天。
                     </div>
                     <div class="mb-3">
                         <div class="d-flex justify-content-between align-items-center mb-1">
