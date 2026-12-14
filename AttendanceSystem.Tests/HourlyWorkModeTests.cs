@@ -18,9 +18,11 @@ namespace AttendanceSystem.Tests;
 /// </summary>
 public class HourlyWorkModeTests : SqliteTestBase
 {
-    private static DateTime At(int h, int m) => Tue.ToDateTime(new TimeOnly(h, m));
+    private static DateTime At(int h, int m, DateOnly? date = null) => (date ?? Tue).ToDateTime(new TimeOnly(h, m));
 
-    private async Task SyncAsync(params DateTime[] times)
+    private async Task SyncAsync(params DateTime[] times) => await SyncAsync(Tue, times);
+
+    private async Task SyncAsync(DateOnly workDate, params DateTime[] times)
     {
         using var db = CreateContext();
         var att = new AttendanceService(db, AppOptions, NullLogger<AttendanceService>.Instance);
@@ -144,11 +146,12 @@ public class HourlyWorkModeTests : SqliteTestBase
     }
 
     /// <summary>把当天这条记录改成"请假 2 小时"（模拟请假审批通过后的状态），再走"修改班次时重算历史工时"这条结算路径。</summary>
-    private async Task<decimal> HoursAfterLeaveRecalcAsync(int uid, int groupId)
+    private async Task<decimal> HoursAfterLeaveRecalcAsync(int uid, int groupId, DateOnly? workDate = null)
     {
+        var date = workDate ?? Tue;
         using (var db = CreateContext())
         {
-            var r = await db.AttendanceRecords.SingleAsync(x => x.UserId == uid && x.WorkDate == Tue);
+            var r = await db.AttendanceRecords.SingleAsync(x => x.UserId == uid && x.WorkDate == date);
             r.AttendanceStatus = AttendanceStatus.OnLeave;
             r.LeaveHours = 2m;
             await db.SaveChangesAsync();
@@ -156,9 +159,10 @@ public class HourlyWorkModeTests : SqliteTestBase
         using (var db = CreateContext())
         {
             var shiftId = await db.ShiftSchedules.Where(s => s.AttendanceGroupId == groupId).Select(s => s.Id).SingleAsync();
-            await new AttendanceService(db, AppOptions, NullLogger<AttendanceService>.Instance).RecalcShiftHistoryAsync(shiftId, Tue);
+            await new AttendanceService(db, AppOptions, NullLogger<AttendanceService>.Instance).RecalcShiftHistoryAsync(shiftId, date);
         }
-        return (await TueRecordAsync(uid)).ActualWorkHours;
+        using (var db = CreateContext())
+            return (await db.AttendanceRecords.SingleAsync(x => x.UserId == uid && x.WorkDate == date)).ActualWorkHours;
     }
 
     [Fact]
@@ -171,12 +175,28 @@ public class HourlyWorkModeTests : SqliteTestBase
         Assert.Equal(before, await HoursAfterLeaveRecalcAsync(uid, gid));   // 请假审批/补卡/改班次重算之后工时不能掉到 6
     }
 
+    private static DateOnly RecentTuesday()
+    {
+        var d = DateOnly.FromDateTime(DateTime.Today);
+        while (d.DayOfWeek != DayOfWeek.Tuesday) d = d.AddDays(-1);
+        return d;
+    }
+
     [Fact]
     public async Task 普通考勤组请假当天_重算工时仍按标准工时减请假小时封顶()
     {
         var (uid, gid) = SeedHourly(hourlyOn: false);
-        await SyncAsync(At(8, 25), At(12, 20), At(18, 10), At(21, 30));
-        Assert.True(await HoursAfterLeaveRecalcAsync(uid, gid) <= 6m);   // 8 小时标准工时 − 2 小时请假
+        // 固定日期（2026-09-08）会随时间推移超出“重算历史最多往前 93 天”的保护范围，
+        // 到 2026-12 之后这个测试会因重算被跳过而误报；改成最近一个周二，保证始终在可重算窗口内。
+        var workDate = RecentTuesday();
+        using (var db = CreateContext())
+        {
+            var assignment = await db.ShiftAssignments.SingleAsync(a => a.UserId == uid && a.WorkDate == Tue);
+            assignment.WorkDate = workDate;
+            await db.SaveChangesAsync();
+        }
+        await SyncAsync(workDate, At(8, 25, workDate), At(12, 20, workDate), At(18, 10, workDate), At(21, 30, workDate));
+        Assert.True(await HoursAfterLeaveRecalcAsync(uid, gid, workDate) <= 6m);   // 8 小时标准工时 − 2 小时请假
     }
 
     [Fact]
