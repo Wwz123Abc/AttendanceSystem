@@ -100,7 +100,7 @@ public class AccountAndPermissionRuleTests : SqliteTestBase
         Assert.Equal("请填写姓名", ex.Message);
     }
 
-    // ── 岗位选项：扫码登记页、服务端校验、后台新增员工页共用同一份，新增了"其他" ──
+    // ── 岗位选项：扫码登记页、服务端校验、后台新增员工页共用同一份，新增了“其他” ──
 
     [Fact]
     public void 岗位选项_包含其他_且排在最后()
@@ -108,6 +108,8 @@ public class AccountAndPermissionRuleTests : SqliteTestBase
         var all = AttendanceSystem.Services.Interfaces.IEmployeeRegistrationService.AllowedPositions;
         Assert.Equal("其他", all[^1]);
         Assert.Contains("普工", all);
+        Assert.Contains("校平", all);
+        Assert.Contains("喷砂", all);
     }
 
     [Theory]

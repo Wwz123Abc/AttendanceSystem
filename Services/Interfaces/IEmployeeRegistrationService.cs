@@ -9,7 +9,7 @@ public interface IEmployeeRegistrationService
     /// <summary>岗位固定选项列表（扫码登记页下拉框、服务端校验、后台"新增/编辑员工"的岗位下拉框共用同一份，
     /// 员工扫码选了什么，后台新增员工页就能选到同一个值；"其他"放最后，给列表里没有的岗位用）。</summary>
     static readonly string[] AllowedPositions =
-        ["电气熟手", "机械熟手", "电气中工", "机械中工", "普工", "调试熟手", "调试中工", "CNC操作工", "磨工", "其他"];
+        ["电气熟手", "机械熟手", "电气中工", "机械中工", "普工", "调试熟手", "调试中工", "CNC操作工", "磨工", "校平", "喷砂", "其他"];
 
     /// <summary>员工扫码提交登记（姓名/手机号/身份证号等）。会校验格式，并挡掉重复提交。</summary>
     Task SubmitAsync(SubmitRegistrationDto dto);
