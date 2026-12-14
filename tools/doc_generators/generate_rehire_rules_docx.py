@@ -1,4 +1,4 @@
-﻿from datetime import date
+from datetime import date
 from pathlib import Path
 
 from docx import Document
@@ -9,7 +9,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
-OUT = Path(r"C:\Users\w\Desktop\AttendanceSystem(1)\AttendanceSystem") / "docs\\使用说明\\员工离职停用与跨子公司再入职处理规则_20261202.docx"
+OUT = Path(r"C:\Users\w\Desktop\AttendanceSystem(1)\AttendanceSystem") / "docs\\使用手册\\员工离职停用与跨子公司再入职处理规则_20261202.docx"
 
 doc = Document()
 section = doc.sections[0]
