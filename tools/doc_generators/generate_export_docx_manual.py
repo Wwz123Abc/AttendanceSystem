@@ -8,7 +8,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
-OUT = Path(r"C:\Users\w\Desktop\AttendanceSystem(1)\AttendanceSystem") / "考勤打卡明细导出接口_操作说明_20261127.docx"
+OUT = Path(r"C:\Users\w\Desktop\AttendanceSystem(1)\AttendanceSystem") / "docs\\接口\\考勤打卡明细导出接口_操作说明_20261127.docx"
 
 doc = Document()
 sec = doc.sections[0]

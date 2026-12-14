@@ -3,7 +3,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from pathlib import Path
 
-OUT = Path(r"C:\Users\w\Desktop\AttendanceSystem(1)\AttendanceSystem") / "考勤打卡明细导出接口_对接说明_20261127.xlsx"
+OUT = Path(r"C:\Users\w\Desktop\AttendanceSystem(1)\AttendanceSystem") / "docs\\接口\\考勤打卡明细导出接口_对接说明_20261127.xlsx"
 
 wb = Workbook()
 ws = wb.active
